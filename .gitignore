@@ -1,0 +1,5 @@
+/minesweeper
+/minesweeper.exe
+/minesweeper.sav*
+*.pdb
+*.dSYM/
