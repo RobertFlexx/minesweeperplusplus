@@ -22,6 +22,24 @@ import (
 	"time"
 )
 
+// clientAddr returns the address used for per-client rate limits. A plain
+// HTTP request from loopback comes from a local reverse proxy such as
+// cloudflared, so its CF-Connecting-IP header names the real client. The
+// header is ignored on every other request, where a client could forge it.
+func clientAddr(r *http.Request) string {
+	if r.TLS != nil {
+		return r.RemoteAddr
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !transport.Loopback(host) {
+		return r.RemoteAddr
+	}
+	if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); ip != nil {
+		return ip.String()
+	}
+	return r.RemoteAddr
+}
+
 func handler(s *service.Service) http.Handler {
 	m := http.NewServeMux()
 	slots := make(chan struct{}, 64)
@@ -98,7 +116,7 @@ func handler(s *service.Service) http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = io.WriteString(w, s.Command(token, r.RemoteAddr, string(b)))
+		_, _ = io.WriteString(w, s.Command(token, clientAddr(r), string(b)))
 	})
 	return m
 }

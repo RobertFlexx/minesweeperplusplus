@@ -1,0 +1,5 @@
+# Only the Go server sources are needed to build the image.
+*
+!online/go.mod
+!online/cmd/
+!online/internal/
