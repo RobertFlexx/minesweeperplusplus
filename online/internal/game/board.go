@@ -7,7 +7,10 @@ import (
 	"sync"
 )
 
+// Generator identifies the board generation algorithm used by this build.
 const Generator = 2
+
+// MaxMoves caps the number of moves stored for a single game.
 const MaxMoves = 2048
 
 type adjacency struct {
