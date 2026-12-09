@@ -1,3 +1,4 @@
+// Package service implements the online server's accounts, rooms, rankings, and storage.
 package service
 
 import (
