@@ -1,0 +1,41 @@
+# Run your own server
+
+On Linux or macOS, install Go 1.23 or newer and Make, then run these commands from the project folder.
+
+```sh
+make server
+./build/ms-server
+```
+
+On the same machine, press F6 in the online client and enter `http://127.0.0.1:8848` in **Server**. Create an account to start playing. [Online client setup](../README.md#online-play)
+
+To let other players connect, set `-listen` to a reachable address and pass your TLS files with `-cert` and `-key`. Give players the HTTPS URL. Use `-registration=false` to stop new signups.
+
+## Backups and restores
+
+The server keeps accounts, scores, and cloud saves in `data/accounts.json` and `data/accounts.json.journal` by default. Keep both in a private folder on a local disk. Stop the server before backing up or restoring data.
+
+```sh
+./build/ms-server -data data/accounts.json -backup backup.json
+./build/ms-server -data backup.json -check-data
+```
+
+To restore, copy the backup to a fresh path and start the server with `-data` pointing there. Keep backups private because they contain password hashes and saved games. The server upgrades old databases on startup, so keep a backup from before the upgrade if you need to roll back.
+
+## Account commands
+
+Stop the server before running these commands. Replace `player` with the account's username.
+
+```sh
+./build/ms-server -data data/accounts.json -admin disable -account player
+./build/ms-server -data data/accounts.json -admin enable -account player
+./build/ms-server -data data/accounts.json -admin reset-password -account player
+```
+
+A reset prints a new password. Verify who owns the account and send them the password privately. They can change it under **Account**.
+
+## Server status
+
+Use `/healthz` to check whether the server responds and `/readyz` to check whether storage is available.
+
+Restarting the server closes active rooms and signs players out. An interrupted ranked daily still counts as an attempt.

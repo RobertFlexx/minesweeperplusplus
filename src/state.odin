@@ -7,19 +7,36 @@ import "profile"
 VERSION :: "1.0"
 TILE :: 16
 BOARD_Y :: 70
-BLACK :: rl.Color{0,0,0,255}
-WHITE :: rl.Color{255,255,255,255}
-GRAY :: rl.Color{192,192,192,255}
-SHADOW :: rl.Color{128,128,128,255}
-DARK :: rl.Color{64,64,64,255}
-NAVY :: rl.Color{0,0,128,255}
-RED :: rl.Color{255,0,0,255}
-YELLOW :: rl.Color{255,255,0,255}
-GREEN :: rl.Color{0,128,0,255}
+BLACK :: rl.Color{0, 0, 0, 255}
+WHITE :: rl.Color{255, 255, 255, 255}
+GRAY :: rl.Color{192, 192, 192, 255}
+SHADOW :: rl.Color{128, 128, 128, 255}
+DARK :: rl.Color{64, 64, 64, 255}
+NAVY :: rl.Color{0, 0, 128, 255}
+RED :: rl.Color{255, 0, 0, 255}
+YELLOW :: rl.Color{255, 255, 0, 255}
+GREEN :: rl.Color{0, 128, 0, 255}
 
-Rect :: struct { x, y, w, h: int }
-Menu :: enum {None, Game, Modes, Options, Help}
-Dialog :: enum {None, Custom, Records, Rules, About, Achievements, Daily_Archive, Statistics}
+Rect :: struct {
+	x, y, w, h: int,
+}
+Menu :: enum {
+	None,
+	Game,
+	Modes,
+	Options,
+	Help,
+}
+Dialog :: enum {
+	None,
+	Custom,
+	Records,
+	Rules,
+	About,
+	Achievements,
+	Daily_Archive,
+	Statistics,
+}
 
 
 board: field.Game

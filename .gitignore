@@ -3,3 +3,9 @@
 /minesweeper.sav*
 *.pdb
 *.dSYM/
+/minesweeper-online
+/minesweeper-online.exe
+/msnet.dll
+/msnet.h
+/build/
+/data/

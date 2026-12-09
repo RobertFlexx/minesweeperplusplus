@@ -1,0 +1,6 @@
+LIBRARY msnet.dll
+EXPORTS
+    ms_connect
+    ms_send
+    ms_poll
+    ms_reset
