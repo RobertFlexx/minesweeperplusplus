@@ -9,7 +9,7 @@ main :: proc() {
 	defer ms_reset()
 	rl.SetExitKey(.KEY_NULL)
 	rl.SetTargetFPS(60)
-	load(); new_game()
+	load(); restore_board(); new_game()
 	for !rl.WindowShouldClose() && !quit {
 		now := rl.GetTime(); dt := max(0, now - last_frame); last_frame = now
 		if net_active { if !paused { field.advance(&board, dt) }; finish(); online_frame(); free_all(context.temp_allocator); continue }
@@ -30,4 +30,5 @@ main :: proc() {
 		draw()
 		free_all(context.temp_allocator)
 	}
+	net_shutdown()
 }

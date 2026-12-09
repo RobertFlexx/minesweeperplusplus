@@ -90,7 +90,8 @@ net_field :: proc(i: int, r: Rect) {
 	for j in e.scroll ..< min(e.n, e.scroll + slots) {
 		x := r.x + 4 + (j - e.scroll) * 7; chosen := active && j >= lo && j < hi
 		if chosen { rect(x, r.y + 3, 7, r.h - 6, NAVY) }
-		text("*" if i == 2 || i >= 5 else string(e.data[j:j + 1]), x, r.y + 5, WHITE if chosen else BLACK)
+		masked := (i == 2 && !net_show_password) || i >= 5
+		text("*" if masked else string(e.data[j:j + 1]), x, r.y + 5, WHITE if chosen else BLACK)
 	}
 	if active &&
 	   lo == hi &&

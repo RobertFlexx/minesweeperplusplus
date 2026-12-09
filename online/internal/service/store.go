@@ -44,7 +44,8 @@ func passwordHash(password, salt string) []byte {
 
 type Account struct {
 	Name, Salt, Hash, Cloud, Daily, DailyComplete string
-	Disabled                                      bool `json:",omitempty"`
+	Disabled                                      bool            `json:",omitempty"`
+	Sessions                                      []StoredSession `json:",omitempty"`
 }
 type Stage struct {
 	Difficulty int
@@ -102,6 +103,14 @@ func load(path string) (disk, error) {
 			}
 			if _, err := hex.DecodeString(a.Salt); err != nil {
 				return d, errors.New("invalid password salt")
+			}
+			if len(a.Sessions) > maxDeviceSessions {
+				return d, fmt.Errorf("too many sessions: %s", name)
+			}
+			for _, v := range a.Sessions {
+				if _, err := hex.DecodeString(v.Hash); err != nil || len(v.Hash) != 64 {
+					return d, fmt.Errorf("invalid session: %s", name)
+				}
 			}
 		}
 	}

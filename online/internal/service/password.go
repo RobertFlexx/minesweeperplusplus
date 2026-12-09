@@ -13,9 +13,10 @@ func (s *Service) changePassword(token string, p []string) string {
 	if p[1] == p[2] {
 		return fail("Choose a different password")
 	}
+	key := tokenKey(token)
 	s.mu.Lock()
-	ss, ok := s.sessions[token]
-	if !ok || !s.now().Before(ss.Expiry) {
+	ss, ok := s.sessions[key]
+	if token == "" || !ok || !s.now().Before(ss.Expiry) {
 		s.mu.Unlock()
 		return fail("Sign in first")
 	}
@@ -46,7 +47,7 @@ func (s *Service) changePassword(token string, p []string) string {
 	hash := hex.EncodeToString(passwordHash(p[2], salt))
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current, ok := s.sessions[token]
+	current, ok := s.sessions[key]
 	latest := s.data.Accounts[ss.Name]
 	if !ok || !s.now().Before(current.Expiry) || current.Name != ss.Name || latest.Hash != a.Hash || latest.Salt != a.Salt || latest.Disabled {
 		return fail("Sign in first")
@@ -56,14 +57,12 @@ func (s *Service) changePassword(token string, p []string) string {
 	}
 	latest.Salt = salt
 	latest.Hash = hash
+	// A new password signs every device out, including remembered ones.
+	latest.Sessions = nil
 	if err = s.commit(transaction{Accounts: map[string]Account{ss.Name: latest}}); err != nil {
 		return fail("Could not save password")
 	}
-	for k, v := range s.sessions {
-		if v.Name == ss.Name {
-			delete(s.sessions, k)
-		}
-	}
+	s.dropSessions(ss.Name)
 	return okResponsePassword
 }
 

@@ -22,6 +22,12 @@ jobs:
         with:
           path: packages
           merge-multiple: true
+      - name: Checksums
+        # install.sh and install.ps1 verify downloads against this file.
+        working-directory: packages
+        run: |
+          sha256sum minesweeper-plus-linux-x86_64.tar.gz minesweeper-plus-macos-arm64.tar.gz minesweeper-plus-windows-x86_64.zip > SHA256SUMS
+          cat SHA256SUMS
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -30,4 +36,5 @@ jobs:
             packages/minesweeper-plus-linux-x86_64.tar.gz \
             packages/minesweeper-plus-macos-arm64.tar.gz \
             packages/minesweeper-plus-windows-x86_64.zip \
+            packages/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

@@ -19,10 +19,14 @@ Profile :: struct {
 	achievements, streak, best_streak:  u32,
 	scale:                              int,
 	questions, quick_chord, auto_pause: bool,
+	// The board to open at launch. last_mode is -1 when none is saved, and
+	// custom_mines is 0 when no custom size is saved.
+	last_mode, last_difficulty:         int,
+	custom_w, custom_h, custom_mines:   int,
 }
 
 defaults :: proc() -> Profile {
-	return Profile{scale = 2, questions = true, quick_chord = false, auto_pause = true}
+	return Profile{scale = 2, questions = true, quick_chord = false, auto_pause = true, last_mode = -1}
 }
 lookup :: proc(p: ^Profile, day: u32) -> Daily {
 	d := p.days[int(day % HISTORY)]
@@ -71,6 +75,14 @@ encode :: proc(p: ^Profile) -> [SAVE_SIZE]u8 {
 	if p.questions { flags |= 4 }
 	if p.quick_chord { flags |= 8 }
 	if p.auto_pause { flags |= 16 }
+	// Bits 5-29 hold the last board. Older versions ignore them.
+	if p.last_mode >= 0 && p.last_mode < MODE_COUNT { flags |= u32(p.last_mode + 1) << 5 }
+	flags |= u32(clamp(p.last_difficulty, 0, 3)) << 9
+	if p.custom_mines > 0 {
+		flags |= u32(clamp(p.custom_w - 9, 0, 31)) << 11
+		flags |= u32(clamp(p.custom_h - 9, 0, 15)) << 16
+		flags |= u32(clamp(p.custom_mines, 1, 1023)) << 20
+	}
 	put(b[:], 16, flags)
 	for r, i in p.records {
 		off := 20 + i * 12
@@ -96,6 +108,14 @@ decode :: proc(p: ^Profile, b: []u8) -> bool {
 		flags := get(b, 16)
 		tmp.scale = clamp(int(flags & 3), 1, 3); tmp.questions = flags & 4 != 0
 		tmp.quick_chord = flags & 8 != 0; tmp.auto_pause = flags & 16 != 0
+		last := int((flags >> 5) & 15) - 1
+		tmp.last_mode = last if last < MODE_COUNT else -1
+		tmp.last_difficulty = int((flags >> 9) & 3)
+		if mines := int((flags >> 20) & 1023); mines > 0 {
+			tmp.custom_w =
+				9 +
+				int((flags >> 11) & 31); tmp.custom_h = 9 + int((flags >> 16) & 15); tmp.custom_mines = mines
+		}
 		for i in 0 ..< RECORD_COUNT {
 			off := 20 + i * 12
 			tmp.records[i] = {get(b, off), get(b, off + 4), get(b, off + 8)}

@@ -20,7 +20,7 @@ func testService(t *testing.T) *Service {
 	s.now = func() time.Time { return now }
 	for _, n := range []string{"alice", "bobby", "carol"} {
 		s.data.Accounts[n] = Account{Name: n, Salt: strings.Repeat("0", 32), Hash: strings.Repeat("0", 64)}
-		s.sessions[n] = session{n, now.Add(time.Hour)}
+		s.sessions[tokenKey(n)] = session{n, now.Add(time.Hour)}
 	}
 	return s
 }

@@ -92,7 +92,8 @@ jobs:
         run: |
           for binary in minesweeper minesweeper-online; do
             status=0
-            xvfb-run -a timeout 5s "./$binary" || status=$?
+            # Pin a 24-bit screen: some xvfb-run builds default to 8-bit, which has no GL visual.
+            xvfb-run -a -s "-screen 0 1280x1024x24" timeout 5s "./$binary" || status=$?
             test "$status" = 124
           done
       - name: Package Linux and macOS binaries

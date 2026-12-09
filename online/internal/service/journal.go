@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,19 +98,24 @@ func recoverDatabase(path string) (disk, error) {
 	if err != nil {
 		return d, err
 	}
-	if len(files) > maxPending+checkpointEvery {
-		return d, errors.New("journal exceeds recovery limit")
-	}
 	if len(files) > 0 {
 		if _, err := os.Stat(path); err != nil {
 			return d, errors.New("checkpoint missing")
 		}
 	}
+	// Entries the checkpoint already covers may remain after a crash during
+	// cleanup; only the ones still to replay count toward the limit.
+	pending := files[:0]
 	for _, name := range files {
-		seq, _ := strconv.ParseUint(name[:20], 10, 64)
-		if seq <= d.Sequence {
-			continue
+		if seq, _ := strconv.ParseUint(name[:20], 10, 64); seq > d.Sequence {
+			pending = append(pending, name)
 		}
+	}
+	if len(pending) > 2*maxPending {
+		return d, errors.New("journal exceeds recovery limit")
+	}
+	for _, name := range pending {
+		seq, _ := strconv.ParseUint(name[:20], 10, 64)
 		if seq != d.Sequence+1 {
 			return d, fmt.Errorf("journal gap at %s", name)
 		}
@@ -164,7 +171,14 @@ func (s *Service) commit(tx transaction) error {
 		return err
 	}
 	if s.data.Sequence-s.checkpointSeq >= maxPending {
-		if err := s.checkpoint(); err != nil {
+		// Normally Maintain checkpoints long before this. Never block on a
+		// running checkpoint while holding the service lock.
+		if !s.ckpt.TryLock() {
+			return fail(errors.New("journal full while a checkpoint is running"))
+		}
+		err := s.checkpoint()
+		s.ckpt.Unlock()
+		if err != nil {
 			return fail(err)
 		}
 	}
@@ -189,11 +203,14 @@ func (s *Service) commit(tx transaction) error {
 		return fail(errors.New("transaction too large"))
 	}
 	dir := journalDir(s.path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return fail(err)
-	}
-	if err = syncDir(filepath.Dir(dir)); err != nil {
-		return fail(err)
+	if !s.journalReady {
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			return fail(err)
+		}
+		if err = syncDir(filepath.Dir(dir)); err != nil {
+			return fail(err)
+		}
+		s.journalReady = true
 	}
 	dest := filepath.Join(dir, journalName(tx.Sequence))
 	if _, err = os.Lstat(dest); err == nil {
@@ -207,6 +224,10 @@ func (s *Service) commit(tx transaction) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fail(err)
 	} else if err = atomicWrite(dest, b); err != nil {
+		// The rename may have landed before a later step failed. This
+		// transaction was reported as failed, so clear the slot for the next.
+		_ = os.Remove(dest)
+		s.journalReady = false
 		return fail(err)
 	}
 	applyTransaction(&s.data, tx)
@@ -223,31 +244,59 @@ func syncDir(path string) error {
 	return f.Sync()
 }
 
+// checkpoint runs under s.mu with s.ckpt held (or before the service is shared).
 func (s *Service) checkpoint() error {
-	if err := save(s.path, s.data); err != nil {
+	if err := writeCheckpoint(s.path, s.data); err != nil {
 		return err
 	}
-	if err := syncDir(filepath.Dir(s.path)); err != nil {
+	s.checkpointSeq = s.data.Sequence
+	return nil
+}
+
+// checkpointConcurrently writes a checkpoint without holding s.mu during disk
+// I/O, so a large database does not stall every request. Account and score
+// values are never modified in place, so shallow copies stay consistent while
+// requests continue; journal entries after the snapshot are left for replay.
+func (s *Service) checkpointConcurrently() error {
+	s.ckpt.Lock()
+	defer s.ckpt.Unlock()
+	s.mu.Lock()
+	path := s.path
+	snap := disk{Sequence: s.data.Sequence, Secret: s.data.Secret, Accounts: maps.Clone(s.data.Accounts), Scores: slices.Clone(s.data.Scores)}
+	s.mu.Unlock()
+	if err := writeCheckpoint(path, snap); err != nil {
 		return err
 	}
-	files, err := journalFiles(s.path)
+	s.mu.Lock()
+	s.checkpointSeq = max(s.checkpointSeq, snap.Sequence)
+	s.mu.Unlock()
+	return nil
+}
+
+func writeCheckpoint(path string, d disk) error {
+	if err := save(path, d); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	files, err := journalFiles(path)
 	if err != nil {
 		return err
 	}
+	removed := false
 	for _, name := range files {
 		seq, _ := strconv.ParseUint(name[:20], 10, 64)
-		if seq <= s.data.Sequence {
-			if err = os.Remove(filepath.Join(journalDir(s.path), name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if seq <= d.Sequence {
+			if err = os.Remove(filepath.Join(journalDir(path), name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
+			removed = true
 		}
 	}
-	if len(files) > 0 {
-		if err = syncDir(journalDir(s.path)); err != nil {
-			return err
-		}
+	if removed {
+		return syncDir(journalDir(path))
 	}
-	s.checkpointSeq = s.data.Sequence
 	return nil
 }
 

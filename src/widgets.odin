@@ -54,11 +54,15 @@ button :: proc(r: Rect, s: string) {
 
 fit_text :: proc(s: string, width: int, size: int = 10) -> string {
 	if text_width(s, size) <= width { return s }
-	if text_width("...", size) > width { return "" }
-	for n := len(s); n > 0; n -= 1 {
-		if text_width(s[:n], size) + text_width("...", size) + 1 <= width {
-			return fmt.tprintf("%s...", s[:n])
-		}
+	dots := text_width("...", size)
+	if dots > width { return "" }
+	// Width grows with length, so binary search for the longest prefix that
+	// fits beside the dots. Labels are redrawn every frame.
+	lo, hi := 0, len(s)
+	for hi - lo > 1 {
+		mid := (lo + hi) / 2
+		if text_width(s[:mid], size) + dots + 1 <= width { lo = mid } else { hi = mid }
 	}
-	return "..."
+	if lo == 0 { return "..." }
+	return fmt.tprintf("%s...", s[:lo])
 }

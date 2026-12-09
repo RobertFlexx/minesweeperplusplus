@@ -108,3 +108,40 @@ func BenchmarkExpertBoard(b *testing.B) {
 		_ = New(2, uint64(i+1))
 	}
 }
+
+func TestUnchangedAcceptsOnlyUnaffectedMoves(t *testing.T) {
+	b := New(1, 789)
+	b.Revision = 10
+	start := b.Revision
+	closed := []int{}
+	for i, c := range b.Cells {
+		if !c.Open && !c.Mine {
+			closed = append(closed, i)
+		}
+	}
+	a, other := closed[0], closed[len(closed)-1]
+	if !b.Unchanged(start, a, "open") || b.Unchanged(start-1, a, "open") || b.Unchanged(start+1, a, "open") {
+		t.Fatal("revision window")
+	}
+	if e := b.Apply(Move{Cell: a, Kind: "flag"}); e != nil {
+		t.Fatal(e)
+	}
+	if b.Unchanged(start, a, "flag") {
+		t.Fatal("stale toggle of a changed cell accepted")
+	}
+	if !b.Unchanged(start, other, "flag") {
+		t.Fatal("independent cell rejected")
+	}
+	for i, c := range b.Cells {
+		if c.Open && c.Count > 0 {
+			for _, n := range b.neighbors(i) {
+				if n == a && !b.Unchanged(start, i, "chord") {
+					continue
+				}
+				if n == a {
+					t.Fatal("chord next to a changed flag accepted")
+				}
+			}
+		}
+	}
+}

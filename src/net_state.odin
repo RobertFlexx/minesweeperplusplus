@@ -2,8 +2,12 @@ package minesweeper
 
 import rl "vendor:raylib"
 import "core:fmt"
+import "core:strings"
+import "core:time"
 import "profile"
 import "field"
+
+NET_DEFAULT_SERVER :: "https://minesweeper.robertflexx.dev"
 
 Net_Text :: struct {
 	data: [256]u8,
@@ -51,8 +55,13 @@ net_board: Net_Board
 net_countdown: int
 net_view, net_rank_date, net_rank_personal: Net_Text
 net_spectating, net_room_private: bool
-net_rank_offset, net_rank_total: int
-net_board_at: f64
+net_rank_offset, net_rank_total, net_room_diff: int
+net_board_at, net_rooms_at: f64
+// Sign-in remembered by the bridge; the token itself never reaches the game.
+net_saved_name: Net_Text
+net_saved_session: bool
+net_remember := true
+net_show_password: bool
 Net_Intent :: struct {
 	cell:     int,
 	kind:     string,
@@ -96,12 +105,69 @@ net_cloud: profile.Profile
 
 net_clear_cloud :: proc() { net_cloud_pending = false; net_cloud = {} }
 
+// Background requests only read, so a player's action may replace them.
+net_background :: proc(kind: string) -> bool { return kind == "state" || kind == "rooms_auto" }
+// net_idle reports whether the player can start an action now.
+net_idle :: proc() -> bool { return !net_wait || net_background(net_last) }
+net_mode_index :: proc(m: string) -> int {
+	for v, i in net_modes { if v == m { return i } }
+	return -1
+}
+net_mode_label :: proc(m: string) -> string {
+	i := net_mode_index(m)
+	return net_labels[i] if i >= 0 else m
+}
 net_request :: proc(cmd, kind: string) -> bool {
-	if net_wait && (net_last != "state" || kind == "state") { return false }
+	if net_wait && (!net_background(net_last) || net_background(kind)) { return false }
 	if ms_send(rawptr(raw_data(cmd)), i32(len(cmd))) ==
 	   0 { net_set(&net_message, "Not connected or busy."); return false }
 	net_last = kind; net_wait = true
 	return true
+}
+// net_sign_out_local returns to the sign-in page after the session ends.
+net_sign_out_local :: proc(message: string) {
+	ms_reset()
+	net_signed =
+		false; net_saved_session = false; net_clear_cloud(); net_page = .Login; net_name = {}; net_room = {}; net_board = {}
+	net_clear_moves(); net_daily = {}; net_focus = -1; net_countdown = 0
+	net_inputs[2] = {}; net_inputs[5] = {}; net_inputs[6] = {}; net_inputs[7] = {}
+	net_set(&net_message, message); net_layout()
+}
+// net_restore signs in with the session the bridge remembered.
+net_restore :: proc() {
+	if !net_saved_session { return }
+	if net_request(
+		"state",
+		"restore",
+	) { net_set(&net_message, fmt.tprintf("Signing in as %s...", net_str(&net_saved_name))) }
+}
+// net_shutdown leaves the room when the window closes, so other players do
+// not wait for the server to notice the player is gone.
+net_shutdown :: proc() {
+	if !net_active || !net_signed || net_page != .Room { return }
+	cmd := "leave"
+	sent := false
+	deadline := rl.GetTime() + 1.5
+	for rl.GetTime() < deadline {
+		n := ms_poll(rawptr(&net_response[0]), i32(len(net_response)))
+		if n != 0 {
+			net_wait = false
+			if sent { return }
+		}
+		if !sent && net_idle() {
+			if ms_send(rawptr(raw_data(cmd)), i32(len(cmd))) == 0 { return }
+			sent = true; net_wait = true; net_last = "leave"
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+}
+net_transport_error :: proc(r: string) -> bool {
+	return(
+		r == "error\tConnection failed\n" ||
+		r == "error\tInvalid response\n" ||
+		r == "error\tToo many requests\n" ||
+		strings.has_prefix(r, "error\tServer HTTP ") \
+	)
 }
 net_leave_local :: proc() {
 	net_clear_moves(
@@ -116,6 +182,8 @@ net_login :: proc(register: bool) {
 	); net_daily = {}; net_clear_moves(); net_room = {}; net_board = {}; net_countdown = 0; net_retry_delay = 0
 	url := net_input_str(0)
 	if len(url) == 0 { net_set(&net_message, "Enter a server address."); return }
+	net_saved_session = false
+	ms_remember(1 if net_remember else 0)
 	if ms_connect(rawptr(raw_data(url)), i32(len(url))) == 0 {
 		net_wait = true; net_last = "login"; net_set(&net_message, "Invalid server address."); return
 	}
@@ -161,28 +229,39 @@ net_parse :: proc(s: string) {
 		n := net_parts(line, p[:]); if n == 0 { continue }
 		switch p[0] {
 		case "error":
-			if n ==
-			   2 { net_set(&net_message, p[1]); if p[1] == "Sign in first" { net_signed = false; net_page = .Login; net_focus = -1; net_room = {}; net_board = {}; net_clear_moves(); net_clear_cloud(); net_name = {}; net_daily = {}; ms_reset(); net_layout() } }
-			if kind == "resume" &&
-			   n == 2 &&
-			   p[1] ==
-				   "No room" { net_set(&net_message, "Signed in."); net_leave_local(); _ = net_request("rooms", "rooms") }
-			if kind == "state" &&
-			   n == 2 &&
-			   p[1] == "No room" { net_leave_local(); _ = net_request("rooms", "rooms") }
+			if n != 2 { continue }
+			net_set(&net_message, p[1])
+			if strings.has_prefix(
+				p[1],
+				"Server HTTP ",
+			) { net_set(&net_message, fmt.tprintf("Server unavailable (HTTP %s).", p[1][12:])) }
+			switch {
+			case p[1] == "Sign in first":
+				net_sign_out_local("Session ended. Please sign in again.")
+			case p[1] == "No room" && (kind == "resume" || kind == "restore"):
+				net_set(&net_message, fmt.tprintf("Signed in as %s.", net_str(&net_name))); net_leave_local()
+				_ = net_request("rooms", "rooms")
+			case p[1] == "No room" && kind == "rejoin":
+				net_set(&net_message, "You are not in a room.")
+			case p[1] == "No room" && kind == "state":
+				net_set(&net_message, "The room has closed."); net_leave_local()
+				_ = net_request("rooms", "rooms")
+			}
 		case "auth":
 			if n != 2 { continue }
 			net_clear_cloud(
 				
-			); net_signed = true; net_set(&net_name, p[1]); net_page = .Home; net_set(&net_message, "Signed in."); net_layout(); _ = net_request("state", "resume")
+			); net_signed = true; net_show_password = false; net_set(&net_name, p[1]); net_page = .Home; net_set(&net_message, "Signed in."); net_layout(); _ = net_request("state", "resume")
 		case "ok":
 			if n == 2 { net_set(&net_message, p[1]) }
 			if kind == "leave" { net_leave_local(); _ = net_request("rooms", "rooms") }
 			if kind == "logout" ||
-			   kind ==
-				   "change_password" { net_signed = false; net_clear_cloud(); net_page = .Login; net_name = {}; net_room = {}; net_board = {}; net_clear_moves(); net_daily = {}; net_focus = -1; net_inputs[5] = {}; net_inputs[6] = {}; net_inputs[7] = {}; ms_reset(); net_layout() }
+			   kind == "change_password" { net_sign_out_local(p[1] if n == 2 else "Signed out.") }
 		case "rooms":
-			net_page = .Home; net_count = 0; net_list_page = 0; net_focus = -1; net_layout()
+			// A background refresh keeps the player's place and typing focus.
+			if kind == "rooms_auto" && net_page != .Home { return }
+			if kind != "rooms_auto" { net_page = .Home; net_list_page = 0; net_focus = -1; net_layout() }
+			net_count = 0; net_rooms_at = rl.GetTime()
 		case "scores":
 			net_clear_cloud(); net_page = .Scores; net_count = 0; net_rank_personal = {}; net_rank_total = 0
 			net_rank_date = {}
@@ -192,10 +271,19 @@ net_parse :: proc(s: string) {
 		case "listing":
 			if n != 6 || net_count >= len(net_rows) { continue }
 			row := &net_rows[net_count]; net_count += 1
+			net_set(&row.code, p[1])
 			net_set(
-				&row.code,
-				p[1],
-			); net_set(&row.label, fmt.tprintf("%s  %s  %s  (%s) %s", p[1], p[2], p[3], p[4], p[5]))
+				&row.label,
+				fmt.tprintf(
+					"%s  %s  %s  (%s/%d)  %s",
+					p[1],
+					net_mode_label(p[2]),
+					p[3],
+					p[4],
+					2 if p[2] == "duel" else 8,
+					p[5],
+				),
+			)
 		case "score":
 			if n != 4 || net_count >= len(net_rows) { continue }
 			row := &net_rows[net_count]; net_count += 1; net_set(&row.label, fmt.tprintf("%s.  %s   %s", p[1], p[2], p[3]))
@@ -205,6 +293,7 @@ net_parse :: proc(s: string) {
 			if changed_room || p[3] != "playing" || net_str(&net_phase) != "playing" { net_clear_moves() }
 			if changed_room { net_spectating = p[5] == "watch"; net_view = {}; net_room_private = false; net_clear_cloud(); net_board = {}; net_countdown = 0; net_focus = -1; net_inputs[4] = {} }
 			net_page = .Room; net_set(&net_room, p[1]); net_set(&net_room_mode, p[2]); net_set(&net_phase, p[3]); net_set(&net_role, p[5]); net_set(&net_turn, p[6]); net_set(&net_winner, p[7]); net_player_count = 0; net_chat_count = 0
+			if d, ok := net_int(p[4]); ok { net_room_diff = clamp(d, 0, 2) }
 			if p[3] == "lobby" &&
 			   (changed_room || net_board.w > 0) { net_board = {}; net_countdown = 0; net_layout() }
 			if kind != "state" { net_set(&net_message, "") }
@@ -273,26 +362,25 @@ net_tick :: proc() {
 	if n > 0 && int(n) <= len(net_response) {
 		net_wait = false
 		response := string(net_response[:int(n)])
-		transport_error :=
-			response == "error\tConnection failed\n" ||
-			response == "error\tServer HTTP 503\n" ||
-			response == "error\tInvalid response\n" ||
-			response == "error\tToo many requests\n"
-		if transport_error {
+		if net_transport_error(response) {
 			net_clear_moves()
 			net_retry_delay = min(8.0, max(1.0, net_retry_delay * 2))
 			net_parse(response)
 			net_poll_at = rl.GetTime() + net_retry_delay
+			net_rooms_at = rl.GetTime()
 		} else {
 			if net_retry_delay > 0 { net_set(&net_message, "Connected.") }
 			net_retry_delay = 0
-			if net_last == "move" && len(response) >= 6 && response[:6] == "error\t" { net_clear_moves() }
+			if net_last == "move" && strings.has_prefix(response, "error\t") { net_clear_moves() }
+			if net_last == "restore" && response != "error\tSign in first\n" {
+				net_signed =
+					true; net_name = net_saved_name; net_page = .Home; net_focus = -1; net_inputs[2] = {}; net_layout()
+			}
 			net_parse(response)
 			net_poll_at = rl.GetTime() + net_interval()
 		}
 	}
-	if n <
-	   0 { ms_reset(); net_wait = false; net_signed = false; net_clear_cloud(); net_room = {}; net_board = {}; net_clear_moves(); net_name = {}; net_daily = {}; net_page = .Login; net_focus = -1; net_set(&net_message, "Response too large."); net_layout() }
+	if n < 0 { net_wait = false; net_sign_out_local("Response too large.") }
 	if !net_wait && net_move_count > 0 {
 		intent := net_moves[0]
 		for i in 1 ..< net_move_count { net_moves[i - 1] = net_moves[i] }
@@ -311,6 +399,14 @@ net_tick :: proc() {
 	   net_page == .Room &&
 	   rl.GetTime() >=
 		   net_poll_at { _ = net_request("state", "state"); net_poll_at = rl.GetTime() + net_interval() }
+	// Keep the public room list and daily status fresh while on the home page.
+	if !net_wait &&
+	   net_signed &&
+	   net_page == .Home &&
+	   !net_cloud_pending &&
+	   rl.GetTime() >= net_rooms_at + 10 {
+		net_rooms_at = rl.GetTime(); _ = net_request("rooms", "rooms_auto")
+	}
 }
 net_move :: proc(i: int, kind: string) {
 	if net_retry_delay > 0 ||
@@ -326,9 +422,11 @@ net_move :: proc(i: int, kind: string) {
 	if (kind == "open" && c != '.') ||
 	   (kind == "flag" && c != '.' && c != 'F') ||
 	   (kind == "chord" && (c < '1' || c > '8')) { return }
-	if net_wait && net_last != "state" {
+	if !net_idle() {
+		// Queue a few clicks behind a pending move. Shared co-op boards accept
+		// moves on cells that did not change; relay turns and survival stage
+		// changes would make queued clicks land somewhere unintended.
 		if net_last == "move" &&
-		   net_str(&net_room_mode) != "coop" &&
 		   net_str(&net_room_mode) != "relay" &&
 		   net_str(&net_room_mode) != "survival" &&
 		   net_move_count < len(net_moves) {

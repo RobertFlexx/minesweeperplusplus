@@ -199,7 +199,7 @@ apply_custom :: proc() {
 	}
 	if mode == .Daily { mode = .Classic }
 	difficulty = .Custom; base_w, base_h, base_mines = w, h, m
-	new_game()
+	new_game(); remember_board()
 }
 
 draw_custom :: proc(p: Rect) {

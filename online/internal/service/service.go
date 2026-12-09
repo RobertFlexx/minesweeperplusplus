@@ -8,8 +8,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"minesweeperplusplus/online/internal/game"
-	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,18 +21,19 @@ const maxRooms = 256
 const maxAccounts = 10000
 const maxScores = 2000
 const maxCloud = 6360
-const maxSessions = 4096
 const maxReplayMoves = 400000
 const cleanupInterval = 15 * time.Second
 
-type session struct {
-	Name   string
-	Expiry time.Time
+// roomModes can be chosen in a lobby. Ranked and daily rooms start at once.
+var roomModes = []string{"race", "duel", "coop", "relay", "survival"}
+
+func capacity(mode string) int {
+	if mode == "duel" {
+		return 2
+	}
+	return 8
 }
-type rate struct {
-	Start time.Time
-	N     int
-}
+
 type Room struct {
 	ID, Owner, Mode, Phase, Day string
 	Difficulty                  int
@@ -52,18 +53,23 @@ type Room struct {
 	Seen                        map[string]time.Time
 }
 type Service struct {
+	// ckpt serializes checkpoints. Acquire it before mu, never after.
+	ckpt          sync.Mutex
 	mu            sync.Mutex
 	path          string
 	data          disk
-	sessions      map[string]session
+	sessions      map[string]session // keyed by tokenKey
 	rooms         map[string]*Room
 	membership    map[string]string
-	rates         map[string]rate
+	rates         limiter
+	nameRates     limiter // login attempts per existing account
 	authSlots     chan struct{}
 	now           func() time.Time
 	lastCleanup   time.Time
 	registration  bool
 	checkpointSeq uint64
+	journalReady  bool
+	renewRetry    time.Time
 	storageErr    error
 }
 
@@ -72,10 +78,19 @@ func New(path string) (*Service, error) {
 	if e != nil {
 		return nil, e
 	}
-	s := &Service{path: path, data: d, sessions: map[string]session{}, rooms: map[string]*Room{}, membership: map[string]string{}, rates: map[string]rate{}, authSlots: make(chan struct{}, 4), now: time.Now, registration: true, checkpointSeq: d.Sequence}
+	// Databases written before DailyComplete existed record completion only in
+	// scores. Fold it into the accounts once so status checks stay O(1).
+	for _, v := range d.Scores {
+		if a, ok := d.Accounts[v.Name]; ok && v.Mode == "daily" && a.DailyComplete < v.Day {
+			a.DailyComplete = v.Day
+			d.Accounts[v.Name] = a
+		}
+	}
+	s := &Service{path: path, data: d, sessions: map[string]session{}, rooms: map[string]*Room{}, membership: map[string]string{}, rates: newLimiter(maxRateKeys), nameRates: newLimiter(0), authSlots: make(chan struct{}, 4), now: time.Now, registration: true, checkpointSeq: d.Sequence}
 	if e = s.checkpoint(); e != nil {
 		return nil, e
 	}
+	s.loadSessions()
 	return s, nil
 }
 
@@ -86,13 +101,35 @@ func (s *Service) SetRegistration(enabled bool) {
 	s.registration = enabled
 }
 
-func (s *Service) Maintain() { s.mu.Lock(); defer s.mu.Unlock(); s.cleanup() }
+// Maintain runs periodic cleanup and, when enough transactions have built
+// up, a checkpoint that does not block requests.
+func (s *Service) Maintain() {
+	s.mu.Lock()
+	s.cleanup()
+	due := s.data.Sequence-s.checkpointSeq >= checkpointEvery
+	s.mu.Unlock()
+	if !due {
+		return
+	}
+	if err := s.checkpointConcurrently(); err != nil {
+		s.mu.Lock()
+		if s.storageErr == nil || s.storageErr.Error() != err.Error() {
+			log.Printf("checkpoint: %v", err)
+		}
+		s.storageErr = err
+		s.mu.Unlock()
+	}
+}
 
 // Flush retries pending results during a graceful shutdown.
 func (s *Service) Flush() error {
+	s.ckpt.Lock()
+	defer s.ckpt.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var err error
+	// Empty the journal first so the score writes below never need a
+	// checkpoint of their own. If that fails, still try to journal scores.
+	err := s.checkpoint()
 	for _, r := range s.rooms {
 		r.NextSave = time.Time{}
 		s.persistScores(r)
@@ -143,22 +180,7 @@ func remove(a []string, s string) []string {
 	return a
 }
 func (s *Service) limited(key string, n int, period time.Duration) bool {
-	now := s.now()
-	r := s.rates[key]
-	if now.Sub(r.Start) >= period {
-		r = rate{Start: now}
-	}
-	if r.N >= n {
-		return true
-	}
-	if len(s.rates) >= 16384 {
-		if _, ok := s.rates[key]; !ok {
-			return true
-		}
-	}
-	r.N++
-	s.rates[key] = r
-	return false
+	return s.rates.hit(key, n, period, s.now())
 }
 func (s *Service) auth(p []string, ip string) string {
 	if len(p) != 3 || !validName(strings.ToLower(p[1])) || len(p[2]) < 8 || len(p[2]) > 128 || !printable(p[2]) {
@@ -173,11 +195,14 @@ func (s *Service) auth(p []string, ip string) string {
 		s.mu.Unlock()
 		return fail("Registration closed")
 	}
-	if s.limited("auth:"+ip, 12, time.Minute) || s.limited("name:"+name, 8, time.Minute) {
+	a, exists := s.data.Accounts[name]
+	// Only existing accounts get a per-name budget: guessing a missing
+	// account's password is pointless, and tracking arbitrary names would let
+	// any client grow the table without bound.
+	if s.limited("auth:"+ip, 12, time.Minute) || (exists && s.nameRates.hit(name, 8, time.Minute, s.now())) {
 		s.mu.Unlock()
 		return fail("Try again in a minute")
 	}
-	a, exists := s.data.Accounts[name]
 	s.mu.Unlock()
 	select {
 	case s.authSlots <- struct{}{}:
@@ -204,23 +229,9 @@ func (s *Service) auth(p []string, ip string) string {
 		if !ok || current.Disabled || current.Hash != a.Hash || current.Salt != a.Salt {
 			return fail("Invalid name or password")
 		}
-	}
-	// A successful login replaces the previous session for this account.
-	oldToken := ""
-	for k, v := range s.sessions {
-		if v.Name == name {
-			oldToken = k
-			break
-		}
-	}
-	if len(s.sessions) >= maxSessions && oldToken == "" {
-		return fail("Server busy")
-	}
-	token, e := randomHex(32)
-	if e != nil {
-		return fail("Server error")
-	}
-	if p[0] == "register" {
+		// Commit the account as it is now, not as it was before hashing.
+		a = current
+	} else {
 		if !s.registration {
 			return fail("Registration closed")
 		}
@@ -231,14 +242,20 @@ func (s *Service) auth(p []string, ip string) string {
 			return fail("Account limit reached")
 		}
 		a.Hash = hex.EncodeToString(h)
-		if e := s.commit(transaction{Accounts: map[string]Account{name: a}}); e != nil {
+	}
+	token, e := s.newSession(&a)
+	if e != nil {
+		return fail("Server error")
+	}
+	if e := s.commit(transaction{Accounts: map[string]Account{name: a}}); e != nil {
+		if p[0] == "register" {
 			return fail("Could not save account")
 		}
+		// Still let the player in; this session just ends at a restart.
+		s.sessions[tokenKey(token)] = session{name, s.now().Add(sessionTTL)}
+		return "auth\t" + token + "\t" + name + "\n"
 	}
-	if oldToken != "" {
-		delete(s.sessions, oldToken)
-	}
-	s.sessions[token] = session{name, s.now().Add(24 * time.Hour)}
+	s.syncSessions(a)
 	return "auth\t" + token + "\t" + name + "\n"
 }
 func (s *Service) cleanup() {
@@ -247,21 +264,13 @@ func (s *Service) cleanup() {
 		return
 	}
 	s.lastCleanup = now
-	if s.data.Sequence-s.checkpointSeq >= checkpointEvery {
-		if err := s.checkpoint(); err != nil {
-			s.storageErr = err
-		}
-	}
 	for k, v := range s.sessions {
 		if !now.Before(v.Expiry) {
 			delete(s.sessions, k)
 		}
 	}
-	for k, v := range s.rates {
-		if now.Sub(v.Start) > 2*time.Minute {
-			delete(s.rates, k)
-		}
-	}
+	s.rates.prune(now)
+	s.nameRates.prune(now)
 	for id, r := range s.rooms {
 		if len(r.Scores) > 0 && !r.Saved {
 			s.persistScores(r)
@@ -290,14 +299,13 @@ func (s *Service) cleanup() {
 	}
 }
 func (s *Service) Command(token, ip, line string) string {
-	if host, _, e := net.SplitHostPort(ip); e == nil {
-		ip = host
-	}
+	ip = rateKey(ip)
 	if len(line) == 0 || len(line) > 32768 {
 		return fail("Bad command")
 	}
-	p := strings.Split(line, "\t")
-	if len(p) == 0 || len(p) > 8 {
+	// SplitN keeps a line of thousands of tabs from allocating thousands of strings.
+	p := strings.SplitN(line, "\t", 9)
+	if len(p) > 8 {
 		return fail("Bad command")
 	}
 	for _, v := range p {
@@ -320,17 +328,19 @@ func (s *Service) Command(token, ip, line string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cleanup()
-	ss, found := s.sessions[token]
-	if !found || !s.now().Before(ss.Expiry) {
-		delete(s.sessions, token)
+	sessionKey := tokenKey(token)
+	ss, found := s.sessions[sessionKey]
+	if token == "" || !found || !s.now().Before(ss.Expiry) {
+		delete(s.sessions, sessionKey)
 		return fail("Sign in first")
 	}
+	s.renew(sessionKey, ss)
 	name := ss.Name
-	budget, key := 1200, "request:"
+	budget, bucket := 1200, "request:"
 	if p[0] == "state" {
-		budget, key = 900, "state:"
+		budget, bucket = 900, "state:"
 	}
-	if s.limited(key+name, budget, time.Minute) {
+	if s.limited(bucket+name, budget, time.Minute) {
 		return fail("Too many requests")
 	}
 	r := s.rooms[s.membership[name]]
@@ -354,7 +364,9 @@ func (s *Service) Command(token, ip, line string) string {
 			}
 			s.leave(r, name)
 		}
-		delete(s.sessions, token)
+		if s.closeSession(sessionKey, name) != nil {
+			return fail("Could not sign out; try again")
+		}
 		return ok("Signed out")
 	case "rooms":
 		return s.list() + s.dailyStatus(name)
@@ -388,7 +400,7 @@ func (s *Service) Command(token, ip, line string) string {
 			return fail("Leave your room first")
 		}
 		d, e := strconv.Atoi(p[2])
-		if e != nil || d < 0 || d > 2 || !contains([]string{"race", "duel", "coop", "relay", "survival"}, p[1]) {
+		if e != nil || d < 0 || d > 2 || !contains(roomModes, p[1]) {
 			return fail("Choose a multiplayer mode")
 		}
 		ids := make([]string, 0, len(s.rooms))
@@ -398,11 +410,7 @@ func (s *Service) Command(token, ip, line string) string {
 		sort.Strings(ids)
 		for _, id := range ids {
 			q := s.rooms[id]
-			limit := 8
-			if q.Mode == "duel" {
-				limit = 2
-			}
-			if !q.Private && q.Phase == "lobby" && q.Mode == p[1] && q.Difficulty == d && len(q.Players) < limit {
+			if !q.Private && q.Phase == "lobby" && q.Mode == p[1] && q.Difficulty == d && len(q.Players) < capacity(q.Mode) {
 				return s.join(name, id, false)
 			}
 		}
@@ -447,6 +455,21 @@ func (s *Service) Command(token, ip, line string) string {
 			return s.snapshot(r, name)
 		}
 		return s.start(r, name)
+	case "settings":
+		if len(p) != 3 || r == nil || r.Owner != name || r.Phase != "lobby" || !contains(roomModes, r.Mode) {
+			return fail("Only the host can change the room before it starts")
+		}
+		d, e := strconv.Atoi(p[2])
+		if e != nil || d < 0 || d > 2 || !contains(roomModes, p[1]) {
+			return fail("Invalid room settings")
+		}
+		if len(r.Players) > capacity(p[1]) {
+			return fail("Duel rooms hold two players")
+		}
+		if r.Mode != p[1] || r.Difficulty != d {
+			r.Mode, r.Difficulty, r.Updated = p[1], d, s.now()
+		}
+		return s.snapshot(r, name)
 	case "privacy":
 		if len(p) != 2 || r == nil || r.Owner != name || r.Phase != "lobby" || (p[1] != "0" && p[1] != "1") {
 			return fail("Privacy unavailable")
@@ -607,11 +630,7 @@ func (s *Service) join(n, id string, watch bool) string {
 		}
 		r.Watchers = append(r.Watchers, n)
 	} else {
-		limit := 8
-		if r.Mode == "duel" {
-			limit = 2
-		}
-		if r.Phase != "lobby" || len(r.Players) >= limit {
+		if r.Phase != "lobby" || len(r.Players) >= capacity(r.Mode) {
 			return fail("Room is full or started")
 		}
 		r.Players = append(r.Players, n)
@@ -692,6 +711,9 @@ func (s *Service) leave(r *Room, n string) {
 	r.Updated = s.now()
 }
 func (s *Service) start(r *Room, n string) string {
+	if r.Mode == "duel" && len(r.Players) != 2 {
+		return fail("A duel needs exactly two players")
+	}
 	day := s.now().UTC().Format("2006-01-02")
 	seed, e := randomHex(8)
 	if e != nil {
@@ -742,7 +764,9 @@ func (s *Service) move(r *Room, n string, rev, i int, kind string) string {
 	if b == nil || b.Phase != "playing" {
 		return fail("Board unavailable")
 	}
-	if b.Revision != rev {
+	// A stale revision is fine when nothing the move reads has changed, so
+	// players sharing a board are not bounced by each other's clicks.
+	if b.Revision != rev && !b.Unchanged(rev, i, kind) {
 		return s.snapshot(r, n) + "notice\tBoard changed; try again\n"
 	}
 	if r.Mode == "relay" && r.Players[r.Turn] != n {
@@ -980,17 +1004,11 @@ func (s *Service) scoresForDay(mode string, d int, n, day string) string {
 func stageSeed(seed uint64, level int) uint64 { return seed ^ uint64(level)*0x9e3779b97f4a7c15 }
 func (s *Service) dailyStatus(n string) string {
 	day := s.now().UTC().Format("2006-01-02")
-	a := s.data.Accounts[n]
-	if a.DailyComplete == day {
+	switch a := s.data.Accounts[n]; {
+	case a.DailyComplete == day:
 		return "daily\tcompleted\n"
+	case a.Daily == day:
+		return "daily\tused\n"
 	}
-	if a.Daily != day {
-		return "daily\tready\n"
-	}
-	for _, v := range s.data.Scores {
-		if v.Name == n && v.Mode == "daily" && v.Day == day {
-			return "daily\tcompleted\n"
-		}
-	}
-	return "daily\tused\n"
+	return "daily\tready\n"
 }

@@ -100,17 +100,18 @@ func handler(s *service.Service) http.Handler {
 				return
 			}
 		}
+		// Read the body before taking a slot so a slow upload cannot hold one.
+		r.Body = http.MaxBytesReader(w, r.Body, transport.MaxMessage)
+		b, e := io.ReadAll(r.Body)
+		if e != nil {
+			http.Error(w, "Bad request", 400)
+			return
+		}
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		default:
 			http.Error(w, "Server busy", 503)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, transport.MaxMessage)
-		b, e := io.ReadAll(r.Body)
-		if e != nil {
-			http.Error(w, "Bad request", 400)
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

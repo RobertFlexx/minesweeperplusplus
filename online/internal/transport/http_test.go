@@ -18,6 +18,20 @@ func TestEndpoint(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	for in, want := range map[string]string{
+		" example.org/ ":      "https://example.org/v1/command",
+		"localhost:8848":      "http://localhost:8848/v1/command",
+		"127.0.0.1:8848":      "http://127.0.0.1:8848/v1/command",
+		"example.org:8443":    "https://example.org:8443/v1/command",
+		"HTTPS://example.org": "https://example.org/v1/command",
+	} {
+		if got, e := Endpoint(in); e != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, e)
+		}
+	}
+	if _, e := Endpoint(""); e == nil {
+		t.Fatal("empty address accepted")
+	}
 }
 func TestNoRedirect(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/other", 307) }))

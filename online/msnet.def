@@ -4,3 +4,5 @@ EXPORTS
     ms_send
     ms_poll
     ms_reset
+    ms_remember
+    ms_restore

@@ -21,7 +21,18 @@ func Loopback(host string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
+
+// Endpoint turns a server address into its command URL. An address typed
+// without a scheme uses HTTPS, or HTTP for this computer.
 func Endpoint(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw != "" && !strings.Contains(raw, "://") {
+		scheme := "https://"
+		if u, e := url.Parse(scheme + raw); e == nil && Loopback(u.Hostname()) {
+			scheme = "http://"
+		}
+		raw = scheme + raw
+	}
 	u, e := url.Parse(raw)
 	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return "", fmt.Errorf("Use a server URL, including http:// or https://")
@@ -35,10 +46,14 @@ func Client() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	// Never send local credentials through an environment-configured proxy.
 	tr.Proxy = nil
-	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	// Resumed TLS sessions make reconnecting after an idle spell cheaper.
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(8)}
 	tr.ForceAttemptHTTP2 = true
 	tr.MaxIdleConnsPerHost = 4
 	tr.MaxConnsPerHost = 4
+	// Retire idle connections before the server's 30 s idle timeout closes
+	// them, so a request is never sent on a connection being torn down.
+	tr.IdleConnTimeout = 25 * time.Second
 	tr.MaxResponseHeaderBytes = 8192
 	dial := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -71,6 +86,8 @@ func Request(ctx context.Context, c *http.Client, url, token, command string) (s
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
+		// Drain a short error page so the connection can be reused.
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 		return "", fmt.Errorf("Server HTTP %d", res.StatusCode)
 	}
 	b, e := io.ReadAll(io.LimitReader(res.Body, MaxMessage+1))

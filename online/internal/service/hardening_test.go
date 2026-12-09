@@ -23,16 +23,24 @@ func TestCountdownHidesClues(t *testing.T) {
 	}
 }
 
-func TestSessionReplacementAndExpiry(t *testing.T) {
+func TestSessionDevicesAndExpiry(t *testing.T) {
 	s := testService(t)
 	first := strings.Split(command(t, s, "", "register\tnew_user\tcorrect-password"), "\t")[1]
 	second := strings.Split(command(t, s, "", "login\tnew_user\tcorrect-password"), "\t")[1]
-	if first == second || s.Command(first, "ip", "rooms") != "error\tSign in first\n" {
-		t.Fatal("old token remains valid")
+	if first == second {
+		t.Fatal("token reused")
+	}
+	// Each device keeps its own session, up to the device limit.
+	command(t, s, first, "rooms")
+	for i := 1; i < maxDeviceSessions; i++ {
+		command(t, s, "", "login\tnew_user\tcorrect-password")
+	}
+	if s.Command(first, "ip", "rooms") != "error\tSign in first\n" {
+		t.Fatal("oldest device kept beyond the limit")
 	}
 	command(t, s, second, "rooms")
 	// Expiration is enforced even between periodic cleanup runs.
-	s.sessions[second] = session{"new_user", s.now()}
+	s.sessions[tokenKey(second)] = session{"new_user", s.now()}
 	if s.Command(second, "ip", "rooms") != "error\tSign in first\n" {
 		t.Fatal("expired token accepted")
 	}
@@ -89,7 +97,7 @@ func TestConcurrentRooms(t *testing.T) {
 	for i := 0; i < 32; i++ {
 		n := fmt.Sprintf("player%d", i)
 		s.data.Accounts[n] = Account{Name: n}
-		s.sessions[n] = session{n, s.now().Add(time.Hour)}
+		s.sessions[tokenKey(n)] = session{n, s.now().Add(time.Hour)}
 	}
 	var wg sync.WaitGroup
 	for i := 0; i < 32; i++ {

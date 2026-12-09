@@ -35,6 +35,10 @@ type Board struct {
 	Exploded                             int
 	Moves                                []Move
 	adjacent                             []adjacency
+	// changed[i] is how many moves had been applied when cell i last
+	// changed; stamp is the value the move being applied writes.
+	changed []int32
+	stamp   int32
 }
 
 func next(s *uint64) uint64 {
@@ -56,7 +60,7 @@ func newBoard(d int, seed uint64, version int) *Board {
 	if d == 2 {
 		w, h, m = 30, 16, 99
 	}
-	b := &Board{W: w, H: h, Mines: m, Cells: make([]Cell, w*h), Phase: "playing", Exploded: -1}
+	b := &Board{W: w, H: h, Mines: m, Cells: make([]Cell, w*h), Phase: "playing", Exploded: -1, changed: make([]int32, w*h)}
 	b.adjacent = adjacencyFor(w, h)
 	first := h/2*w + w/2
 	var safe [480]bool
@@ -157,10 +161,12 @@ func (b *Board) reveal(i int) bool {
 	if c.Mine {
 		b.Phase = "lost"
 		b.Exploded = i
+		b.changed[i] = b.stamp
 		return true
 	}
 	c.Open = true
 	b.Opened++
+	b.changed[i] = b.stamp
 	var queue [480]int
 	queue[0] = i
 	head, tail := 0, 1
@@ -175,6 +181,7 @@ func (b *Board) reveal(i int) bool {
 			if !v.Open && !v.Mine && !v.Flag {
 				v.Open = true
 				b.Opened++
+				b.changed[n] = b.stamp
 				queue[tail] = n
 				tail++
 			}
@@ -191,12 +198,14 @@ func (b *Board) Apply(m Move) error {
 	}
 	c := &b.Cells[m.Cell]
 	changed := false
+	b.stamp = int32(len(b.Moves) + 1)
 	switch m.Kind {
 	case "open":
 		changed = b.reveal(m.Cell)
 	case "flag":
 		if !c.Open {
 			c.Flag = !c.Flag
+			b.changed[m.Cell] = b.stamp
 			if c.Flag {
 				b.Flags++
 			} else {
@@ -239,14 +248,37 @@ func (b *Board) Apply(m Move) error {
 		b.Phase = "won"
 		b.Flags = b.Mines
 		for i := range b.Cells {
-			if b.Cells[i].Mine {
+			if b.Cells[i].Mine && !b.Cells[i].Flag {
 				b.Cells[i].Flag = true
+				b.changed[i] = b.stamp
 			}
 		}
 	}
 	b.Revision++
 	b.Moves = append(b.Moves, m)
 	return nil
+}
+
+// Unchanged reports whether a move on cell, chosen by a client that last saw
+// revision rev, still means what the client intended: nothing the move reads
+// has changed since. On a shared board this lets players click different
+// cells at the same time without the slower click being rejected.
+func (b *Board) Unchanged(rev, cell int, kind string) bool {
+	seen := rev - (b.Revision - len(b.Moves))
+	if b.changed == nil || seen < 0 || seen > len(b.Moves) || cell < 0 || cell >= len(b.Cells) {
+		return false
+	}
+	if int(b.changed[cell]) > seen {
+		return false
+	}
+	if kind == "chord" {
+		for _, n := range b.neighbors(cell) {
+			if int(b.changed[n]) > seen {
+				return false
+			}
+		}
+	}
+	return true
 }
 func (b *Board) Visible() string {
 	out := make([]byte, len(b.Cells))

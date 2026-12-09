@@ -13,7 +13,7 @@ open_daily :: proc(day: u32) {
 	mode = .Daily; difficulty = .Intermediate
 	base_w, base_h, base_mines = field.preset(difficulty)
 	daily_day = day
-	new_game(false, true)
+	new_game(false, true); remember_board()
 }
 open_archive :: proc() {archive_today = today_utc(); archive_page = 0; dialog = .Daily_Archive; menu = .None
 	press_cell = -1
