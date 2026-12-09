@@ -15,7 +15,7 @@ open_daily :: proc(day: u32) {
 	daily_day = day
 	new_game(false, true)
 }
-open_archive :: proc() { archive_today = today_utc(); archive_page = 0; dialog = .Daily_Archive; menu = .None
+open_archive :: proc() {archive_today = today_utc(); archive_page = 0; dialog = .Daily_Archive; menu = .None
 	press_cell = -1
 	face_down = false
-	chord_pending = false }
+	chord_pending = false}

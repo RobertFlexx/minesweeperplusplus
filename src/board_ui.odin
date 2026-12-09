@@ -7,12 +7,9 @@ cell_at :: proc(x, y: int) -> int {
 	if !inside({board_x, BOARD_Y, board.w * TILE, board.h * TILE}, x, y) { return -1 }
 	return (y - BOARD_Y) / TILE * board.w + (x - board_x) / TILE
 }
-cell_rect :: proc(i: int) -> Rect { return {
-		board_x + (i % board.w) * TILE,
-		BOARD_Y + (i / board.w) * TILE,
-		TILE,
-		TILE,
-	} }
+cell_rect :: proc(i: int) -> Rect {
+	return {board_x + (i % board.w) * TILE, BOARD_Y + (i / board.w) * TILE, TILE, TILE}
+}
 near :: proc(a, b: int) -> bool {
 	if a < 0 || b < 0 { return false }
 	ns := field.neighbors(&board, a)

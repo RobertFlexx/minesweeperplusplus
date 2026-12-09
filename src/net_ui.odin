@@ -53,7 +53,9 @@ net_title :: proc(label: string) {
 net_status :: proc() {
 	r := Rect{5, window_h - 20, window_w - 10, 15}; bevel(r, true, 1)
 	msg := net_str(&net_message)
-	if net_wait && net_last == "move" { msg = "Move pending" } else if net_wait && net_last != "state" { msg = "Working..." }
+	if net_wait &&
+	   net_last ==
+		   "move" { msg = "Move pending" } else if net_wait && net_last != "state" { msg = "Working..." }
 	text(fit_text(msg, r.w - 8, 9), r.x + 4, r.y + 3, BLACK, 9)
 }
 net_login_ui :: proc() {
@@ -144,7 +146,7 @@ net_scores_ui :: proc() {
 	net_button(14, {254, 28, 96, 22}, "Refresh", !net_wait)
 	if net_mode == 6 {
 		net_button(37, {10, 55, 40, 20}, "<", !net_wait && net_rank_offset < 365)
-		center_text(fmt.tprintf("%s UTC", net_str(&net_rank_date)), {54,55,252,20})
+		center_text(fmt.tprintf("%s UTC", net_str(&net_rank_date)), {54, 55, 252, 20})
 		net_button(38, {310, 55, 40, 20}, ">", !net_wait && net_rank_offset > 0)
 	} else { text("Best times", 12, 61, BLACK, 9) }
 	bevel({10, 80, 340, 174}, true, 1); fill({12, 82, 336, 170}, WHITE)
@@ -153,7 +155,13 @@ net_scores_ui :: proc() {
 		text(fit_text(net_str(&net_rows[j].label), 326), 17, 85 + i * 16)
 	}
 	if net_count == 0 { text("No scores retained.", 17, 85, SHADOW) }
-	text(fit_text(net_str(&net_rank_personal) if net_rank_personal.n > 0 else "Not ranked", 340, 9), 10, 260, BLACK, 9)
+	text(
+		fit_text(net_str(&net_rank_personal) if net_rank_personal.n > 0 else "Not ranked", 340, 9),
+		10,
+		260,
+		BLACK,
+		9,
+	)
 	text(fmt.tprintf("%d ranked players", net_rank_total), 10, 273, SHADOW, 9)
 	net_button(18, {10, 291, 42, 20}, "<", net_list_page > 0)
 	net_button(19, {58, 291, 42, 20}, ">", (net_list_page + 1) * 10 < net_count)
@@ -168,7 +176,8 @@ net_grid :: proc() {
 		net_retry_delay == 0 &&
 		net_countdown == 0 &&
 		net_str(&net_phase) == "playing" &&
-		net_str(&net_role) != "watch" && !net_spectating &&
+		net_str(&net_role) != "watch" &&
+		!net_spectating &&
 		net_str(&b.phase) == "playing"
 	if net_mouse_press { net_cell_pressed = hover }
 	if playable && hover >= 0 {
@@ -197,19 +206,31 @@ net_room_ui :: proc() {
 		if label ==
 		   "ended" { label = fmt.tprintf("Result: %s", net_str(&net_winner)) } else if net_countdown > 0 { label = fmt.tprintf("Starts in %d", net_countdown) } else if net_spectating { label = fmt.tprintf("Watching %s", net_str(&net_view)) } else if net_str(&net_room_mode) == "relay" { label = fmt.tprintf("Turn: %s", net_str(&net_turn)) } else { label = net_str(&b.phase) }
 		center_text(fit_text(label, window_w - 116), {58, 51, window_w - 116, 20})
-		if net_str(&net_phase) == "ended" && net_str(&net_role) == "host" && net_str(&net_room_mode) != "daily" {
+		if net_str(&net_phase) == "ended" &&
+		   net_str(&net_role) == "host" &&
+		   net_str(&net_room_mode) != "daily" {
 			if net_str(&net_room_mode) == "ranked" {
-				net_button(34, {window_w/2 - 50, 77, 100, 21}, "Rematch", !net_wait || net_last == "state")
+				net_button(34, {window_w / 2 - 50, 77, 100, 21}, "Rematch", !net_wait || net_last == "state")
 			} else {
-				net_button(34, {window_w/2 - 104, 77, 100, 21}, "Rematch", net_player_count >= 2 && (!net_wait || net_last == "state"))
-				net_button(39, {window_w/2 + 4, 77, 100, 21}, "Lobby", !net_wait || net_last == "state")
+				net_button(
+					34,
+					{window_w / 2 - 104, 77, 100, 21},
+					"Rematch",
+					net_player_count >= 2 && (!net_wait || net_last == "state"),
+				)
+				net_button(39, {window_w / 2 + 4, 77, 100, 21}, "Lobby", !net_wait || net_last == "state")
 			}
-		} else if net_spectating { center_text("Select a player below", {10, 78, window_w-20, 18}) }
+		} else if net_spectating { center_text("Select a player below", {10, 78, window_w - 20, 18}) }
 		net_grid(); base = net_grid_y + b.h * TILE + 8
 	} else {
 		text("Waiting for players.", 10, 49)
 		net_button(35, {10, 67, 100, 20}, "Copy code")
-		net_button(36, {116, 67, 92, 20}, "Private" if net_room_private else "Public", net_str(&net_role) == "host" && (!net_wait || net_last == "state"))
+		net_button(
+			36,
+			{116, 67, 92, 20},
+			"Private" if net_room_private else "Public",
+			net_str(&net_role) == "host" && (!net_wait || net_last == "state"),
+		)
 		net_button(
 			31,
 			{window_w - 106, 46, 96, 20},
@@ -227,7 +248,13 @@ net_room_ui :: proc() {
 		if hover || selected { fill(r, NAVY) }
 		if hover && net_mouse_press { net_pressed = 100 + i }
 		if hover && net_mouse_release && net_pressed == 100 + i { net_action = 100 + i }
-		text(fit_text(net_str(&net_players[i]), window_w / 2 - 18, 9), x, y, WHITE if hover || selected else BLACK, 9)
+		text(
+			fit_text(net_str(&net_players[i]), window_w / 2 - 18, 9),
+			x,
+			y,
+			WHITE if hover || selected else BLACK,
+			9,
+		)
 	}
 	chat_y := base + 64
 	bevel({10, chat_y, window_w - 20, 47}, true, 1); fill({12, chat_y + 2, window_w - 24, 43}, WHITE)
@@ -256,7 +283,8 @@ net_do :: proc(id: int) {
 	case 3:
 		net_login(true)
 	case 10:
-		net_mode = (net_mode + 1) % len(net_modes); net_rank_offset = 0; if net_page == .Scores { net_do(14) }
+		net_mode = (net_mode + 1) % len(net_modes); net_rank_offset = 0
+		if net_page == .Scores { net_do(14) }
 	case 11:
 		net_diff = (net_diff + 1) % 3; if net_page == .Scores { net_do(14) }
 	case 12:
@@ -273,8 +301,9 @@ net_do :: proc(id: int) {
 		)
 	case 14:
 		if net_page != .Scores { net_rank_offset = 0 }
-		if net_mode == 6 && net_rank_offset > 0 { _ = net_request(fmt.tprintf("scores\tdaily\t1\t%d", net_rank_offset), "scores") }
-		else { _ = net_request(fmt.tprintf("scores\t%s\t%d", net_modes[net_mode], net_diff), "scores") }
+		if net_mode == 6 &&
+		   net_rank_offset >
+			   0 { _ = net_request(fmt.tprintf("scores\tdaily\t1\t%d", net_rank_offset), "scores") } else { _ = net_request(fmt.tprintf("scores\t%s\t%d", net_modes[net_mode], net_diff), "scores") }
 	case 15, 16:
 		_ = net_request(fmt.tprintf("%s\t%s", "join" if id == 15 else "watch", net_input_str(3)), "join")
 	case 17:

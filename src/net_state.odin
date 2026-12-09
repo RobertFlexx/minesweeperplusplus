@@ -54,17 +54,20 @@ net_spectating, net_room_private: bool
 net_rank_offset, net_rank_total: int
 net_board_at: f64
 Net_Intent :: struct {
-	cell: int,
-	kind: string,
+	cell:     int,
+	kind:     string,
 	observed: u8,
-	w, h: int,
+	w, h:     int,
 }
 net_moves: [4]Net_Intent
 net_move_count: int
 net_clear_moves :: proc() { net_move_count = 0 }
 net_interval :: proc() -> f64 {
 	if net_str(&net_phase) == "playing" {
-		if net_countdown > 0 || net_spectating || net_str(&net_room_mode) == "coop" || net_str(&net_room_mode) == "relay" { return 0.12 }
+		if net_countdown > 0 ||
+		   net_spectating ||
+		   net_str(&net_room_mode) == "coop" ||
+		   net_str(&net_room_mode) == "relay" { return 0.12 }
 		return 0.22
 	}
 	return 0.5
@@ -101,12 +104,16 @@ net_request :: proc(cmd, kind: string) -> bool {
 	return true
 }
 net_leave_local :: proc() {
-	net_clear_moves(); net_spectating = false; net_view = {}; net_room = {}; net_board = {}; net_countdown = 0; net_player_count = 0; net_chat_count = 0
+	net_clear_moves(
+		
+	); net_spectating = false; net_view = {}; net_room = {}; net_board = {}; net_countdown = 0; net_player_count = 0; net_chat_count = 0
 	net_page = .Home; net_count = 0; net_list_page = 0; net_focus = -1; net_layout()
 }
 net_login :: proc(register: bool) {
 	if net_wait { return }
-	net_clear_cloud(); net_daily = {}; net_clear_moves(); net_room = {}; net_board = {}; net_countdown = 0; net_retry_delay = 0
+	net_clear_cloud(
+		
+	); net_daily = {}; net_clear_moves(); net_room = {}; net_board = {}; net_countdown = 0; net_retry_delay = 0
 	url := net_input_str(0)
 	if len(url) == 0 { net_set(&net_message, "Enter a server address."); return }
 	if ms_connect(rawptr(raw_data(url)), i32(len(url))) == 0 {
@@ -165,7 +172,9 @@ net_parse :: proc(s: string) {
 			   p[1] == "No room" { net_leave_local(); _ = net_request("rooms", "rooms") }
 		case "auth":
 			if n != 2 { continue }
-			net_clear_cloud(); net_signed = true; net_set(&net_name, p[1]); net_page = .Home; net_set(&net_message, "Signed in."); net_layout(); _ = net_request("state", "resume")
+			net_clear_cloud(
+				
+			); net_signed = true; net_set(&net_name, p[1]); net_page = .Home; net_set(&net_message, "Signed in."); net_layout(); _ = net_request("state", "resume")
 		case "ok":
 			if n == 2 { net_set(&net_message, p[1]) }
 			if kind == "leave" { net_leave_local(); _ = net_request("rooms", "rooms") }
@@ -175,7 +184,10 @@ net_parse :: proc(s: string) {
 		case "rooms":
 			net_page = .Home; net_count = 0; net_list_page = 0; net_focus = -1; net_layout()
 		case "scores":
-			net_clear_cloud(); net_page = .Scores; net_count = 0; net_rank_personal = {}; net_rank_total = 0; net_rank_date = {}; net_list_page = 0; net_focus = -1
+			net_clear_cloud(); net_page = .Scores; net_count = 0; net_rank_personal = {}; net_rank_total = 0
+			net_rank_date = {}
+			net_list_page = 0
+			net_focus = -1
 			net_layout()
 		case "listing":
 			if n != 6 || net_count >= len(net_rows) { continue }
@@ -193,10 +205,12 @@ net_parse :: proc(s: string) {
 			if changed_room || p[3] != "playing" || net_str(&net_phase) != "playing" { net_clear_moves() }
 			if changed_room { net_spectating = p[5] == "watch"; net_view = {}; net_room_private = false; net_clear_cloud(); net_board = {}; net_countdown = 0; net_focus = -1; net_inputs[4] = {} }
 			net_page = .Room; net_set(&net_room, p[1]); net_set(&net_room_mode, p[2]); net_set(&net_phase, p[3]); net_set(&net_role, p[5]); net_set(&net_turn, p[6]); net_set(&net_winner, p[7]); net_player_count = 0; net_chat_count = 0
-			if p[3] == "lobby" && (changed_room || net_board.w > 0) { net_board = {}; net_countdown = 0; net_layout() }
+			if p[3] == "lobby" &&
+			   (changed_room || net_board.w > 0) { net_board = {}; net_countdown = 0; net_layout() }
 			if kind != "state" { net_set(&net_message, "") }
 		case "view":
-			if n == 3 { net_set(&net_view, p[1]); net_spectating = p[2] == "1"; if net_spectating { net_clear_moves() } }
+			if n ==
+			   3 { net_set(&net_view, p[1]); net_spectating = p[2] == "1"; if net_spectating { net_clear_moves() } }
 		case "privacy":
 			if n == 2 { net_room_private = p[1] == "1" }
 		case "rankdate":
@@ -243,7 +257,8 @@ net_parse :: proc(s: string) {
 			   net_chat_count <
 				   len(net_chats) { net_set(&net_chats[net_chat_count], p[1]); net_chat_count += 1 }
 		case "notice":
-			if n == 2 { net_set(&net_message, p[1]); if p[1] == "Next board" || p[1] == "Board changed; try again" { net_clear_moves() } }
+			if n ==
+			   2 { net_set(&net_message, p[1]); if p[1] == "Next board" || p[1] == "Board changed; try again" { net_clear_moves() } }
 		case "daily":
 			if n == 2 { net_set(&net_daily, p[1]) }
 		case "countdown":
@@ -261,7 +276,8 @@ net_tick :: proc() {
 		transport_error :=
 			response == "error\tConnection failed\n" ||
 			response == "error\tServer HTTP 503\n" ||
-			response == "error\tInvalid response\n" || response == "error\tToo many requests\n"
+			response == "error\tInvalid response\n" ||
+			response == "error\tToo many requests\n"
 		if transport_error {
 			net_clear_moves()
 			net_retry_delay = min(8.0, max(1.0, net_retry_delay * 2))
@@ -279,32 +295,51 @@ net_tick :: proc() {
 	   0 { ms_reset(); net_wait = false; net_signed = false; net_clear_cloud(); net_room = {}; net_board = {}; net_clear_moves(); net_name = {}; net_daily = {}; net_page = .Login; net_focus = -1; net_set(&net_message, "Response too large."); net_layout() }
 	if !net_wait && net_move_count > 0 {
 		intent := net_moves[0]
-		for i in 1 ..< net_move_count { net_moves[i-1] = net_moves[i] }
+		for i in 1 ..< net_move_count { net_moves[i - 1] = net_moves[i] }
 		net_move_count -= 1
-		if net_page == .Room && net_board.w == intent.w && net_board.h == intent.h && intent.cell >= 0 && intent.cell < net_board.w * net_board.h && net_board.grid[intent.cell] == intent.observed {
+		if net_page == .Room &&
+		   net_board.w == intent.w &&
+		   net_board.h == intent.h &&
+		   intent.cell >= 0 &&
+		   intent.cell < net_board.w * net_board.h &&
+		   net_board.grid[intent.cell] == intent.observed {
 			net_move(intent.cell, intent.kind)
 		}
 		return
 	}
 	if !net_wait &&
 	   net_page == .Room &&
-	   rl.GetTime() >= net_poll_at { _ = net_request("state", "state"); net_poll_at = rl.GetTime() + net_interval() }
+	   rl.GetTime() >=
+		   net_poll_at { _ = net_request("state", "state"); net_poll_at = rl.GetTime() + net_interval() }
 }
 net_move :: proc(i: int, kind: string) {
 	if net_retry_delay > 0 ||
 	   net_countdown > 0 ||
 	   net_str(&net_phase) != "playing" ||
-	   net_str(&net_role) == "watch" || net_spectating ||
+	   net_str(&net_role) == "watch" ||
+	   net_spectating ||
 	   net_str(&net_board.phase) != "playing" { return }
 	if net_str(&net_room_mode) == "relay" &&
 	   net_str(&net_turn) != net_str(&net_name) { net_set(&net_message, "Wait for your turn."); return }
 	if i < 0 || i >= net_board.w * net_board.h { return }
 	c := net_board.grid[i]
-	if (kind == "open" && c != '.') || (kind == "flag" && c != '.' && c != 'F') || (kind == "chord" && (c < '1' || c > '8')) { return }
+	if (kind == "open" && c != '.') ||
+	   (kind == "flag" && c != '.' && c != 'F') ||
+	   (kind == "chord" && (c < '1' || c > '8')) { return }
 	if net_wait && net_last != "state" {
-		if net_last == "move" && net_str(&net_room_mode) != "coop" && net_str(&net_room_mode) != "relay" && net_str(&net_room_mode) != "survival" && net_move_count < len(net_moves) {
+		if net_last == "move" &&
+		   net_str(&net_room_mode) != "coop" &&
+		   net_str(&net_room_mode) != "relay" &&
+		   net_str(&net_room_mode) != "survival" &&
+		   net_move_count < len(net_moves) {
 			for j in 0 ..< net_move_count { if net_moves[j].cell == i { return } }
-			net_moves[net_move_count] = Net_Intent{cell = i, kind = kind, observed = c, w = net_board.w, h = net_board.h}
+			net_moves[net_move_count] = Net_Intent {
+				cell     = i,
+				kind     = kind,
+				observed = c,
+				w        = net_board.w,
+				h        = net_board.h,
+			}
 			net_move_count += 1
 		}
 		return

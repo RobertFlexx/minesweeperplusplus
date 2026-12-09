@@ -27,7 +27,7 @@ endif
 BRIDGE_SOURCES := $(wildcard online/cmd/bridge/*.go online/internal/transport/*.go) online/go.mod
 ONLINE_FLAGS := -define:ONLINE=true $(if $(BRIDGE_LINK_FLAGS),-extra-linker-flags:"$(BRIDGE_LINK_FLAGS)")
 
-.PHONY: all run check test debug clean
+.PHONY: all run check test debug clean fmt
 all:
 	$(ODIN) build src -out:minesweeper$(EXE) $(ODIN_FLAGS)
 
@@ -44,6 +44,11 @@ test:
 
 debug:
 	$(ODIN) build src -out:minesweeper$(EXE) -debug
+
+# Format Odin with odinfmt.json and Go with gofmt.
+fmt:
+	odinfmt -w src
+	gofmt -w online
 
 clean:
 	rm -f minesweeper minesweeper.exe minesweeper-online minesweeper-online.exe msnet.dll msnet.h

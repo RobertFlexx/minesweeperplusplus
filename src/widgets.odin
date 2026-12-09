@@ -37,12 +37,9 @@ text_width :: proc(s: string, size: int = 10) -> int {
 	for i in 0 ..< n { buf[i] = s[i] }
 	return (int(rl.MeasureText(cstring(&buf[0]), i32(size * scale))) + scale - 1) / scale
 }
-center_text :: proc(s: string, r: Rect, c: rl.Color = BLACK) { text(
-		s,
-		r.x + (r.w - text_width(s)) / 2,
-		r.y + (r.h - 10) / 2,
-		c,
-	) }
+center_text :: proc(s: string, r: Rect, c: rl.Color = BLACK) {
+	text(s, r.x + (r.w - text_width(s)) / 2, r.y + (r.h - 10) / 2, c)
+}
 button_down :: proc(r: Rect) -> bool {
 	x, y := mouse()
 	return rl.IsMouseButtonDown(.LEFT) && inside(r, x, y) && dialog_press == r

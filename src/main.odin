@@ -21,7 +21,7 @@ main :: proc() {
 		   mode != .Blitz { toggle_pause() }
 		if !paused { field.advance(&board, dt) }
 		if rl.IsWindowFocused(
-
+			
 		) { handle_input() } else { press_cell = -1; chord_pending = false; face_down = false; dialog_press = {}; custom_drag = false }
 		if net_active { free_all(context.temp_allocator); continue }
 		if secret_pixel { board.assisted = true }
