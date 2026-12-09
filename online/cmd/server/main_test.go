@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"minesweeperplusplus/online/internal/service"
 	"minesweeperplusplus/online/internal/transport"
 	"net/http/httptest"
@@ -60,4 +61,33 @@ func TestDatabaseLock(t *testing.T) {
 		t.Fatal(e)
 	}
 	b.Close()
+}
+
+func TestClientAddr(t *testing.T) {
+	cases := []struct {
+		remote, header string
+		tls            bool
+		want           string
+	}{
+		{"127.0.0.1:1234", "203.0.113.7", false, "203.0.113.7"},
+		{"[::1]:1234", "2001:db8::1", false, "2001:db8::1"},
+		{"127.0.0.1:1234", "", false, "127.0.0.1:1234"},
+		{"127.0.0.1:1234", "not-an-ip", false, "127.0.0.1:1234"},
+		{"198.51.100.1:1234", "203.0.113.7", false, "198.51.100.1:1234"},
+		{"198.51.100.1:1234", "203.0.113.7", true, "198.51.100.1:1234"},
+		{"127.0.0.1:1234", "203.0.113.7", true, "127.0.0.1:1234"},
+	}
+	for i, c := range cases {
+		r := httptest.NewRequest("POST", "/v1/command", nil)
+		r.RemoteAddr = c.remote
+		if c.header != "" {
+			r.Header.Set("CF-Connecting-IP", c.header)
+		}
+		if c.tls {
+			r.TLS = &tls.ConnectionState{}
+		}
+		if got := clientAddr(r); got != c.want {
+			t.Errorf("case %d: %q != %q", i, got, c.want)
+		}
+	}
 }

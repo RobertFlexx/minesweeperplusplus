@@ -1,0 +1,42 @@
+# Minesweeper++ online server behind a Cloudflare Tunnel. Setup: HOSTING.md
+#
+#   cp .env.example .env    # paste TUNNEL_TOKEN
+#   docker compose up -d --build
+name: minesweeper
+
+services:
+  server:
+    build: .
+    image: minesweeper-server:local
+    container_name: minesweeper-server
+    restart: unless-stopped
+    stop_grace_period: 20s
+    # Plain HTTP is only accepted from loopback, so the server listens on
+    # 127.0.0.1 and the tunnel joins this container's network namespace.
+    command:
+      - -listen
+      - 127.0.0.1:8848
+      - -data
+      - /data/accounts.json
+      - -registration=${MS_REGISTRATION:-true}
+    volumes:
+      - data:/data
+    security_opt:
+      - no-new-privileges:true
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.10.2
+    container_name: minesweeper-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env (see HOSTING.md)}
+    # Share the server's network stack: 127.0.0.1:8848 here is the server
+    # (use 127.0.0.1, not "localhost", which may resolve to IPv6 ::1).
+    network_mode: service:server
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  data:
