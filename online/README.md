@@ -39,3 +39,9 @@ A reset prints a new password. Verify who owns the account and send them the pas
 Use `/healthz` to check whether the server responds and `/readyz` to check whether storage is available.
 
 Restarting the server closes active rooms and signs players out. An interrupted ranked daily still counts as an attempt.
+
+## Rooms and rankings
+
+Private rooms are unlisted; anyone with the room code can join. Rematches use a new board and keep the room code. Return to the lobby to invite new players. Ranked daily games use one attempt per UTC date. The leaderboard shows the best retained result per player and category, with dates available for retained daily scores. Rankings belong to the server you connect to. Offline times do not enter the rankings.
+
+Update the server and online client together for the new room controls and daily history.

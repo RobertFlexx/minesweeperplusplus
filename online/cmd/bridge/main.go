@@ -16,6 +16,7 @@ import (
 var bridge struct {
 	sync.Mutex
 	url, token, result string
+	command            string
 	busy               bool
 	generation         uint64
 	cancel             context.CancelFunc
@@ -35,6 +36,7 @@ func ms_connect(p *C.char, n C.int) C.int {
 	}
 	bridge.generation++
 	bridge.busy = false
+	bridge.command = ""
 	bridge.result = ""
 	bridge.token = ""
 	bridge.url = ""
@@ -51,11 +53,33 @@ func ms_send(p *C.char, n C.int) C.int {
 	if p == nil || n < 1 || n > transport.MaxMessage {
 		return 0
 	}
-	cmd := C.GoStringN(p, n)
+	if submit(C.GoStringN(p, n)) {
+		return 1
+	}
+	return 0
+}
+
+func submit(cmd string) bool {
 	bridge.Lock()
 	defer bridge.Unlock()
-	if bridge.busy || bridge.result != "" || bridge.url == "" {
-		return 0
+	if bridge.url == "" {
+		return false
+	}
+	if bridge.busy || bridge.result != "" {
+		// State is read-only and may be dropped in favor of a user command.
+		if bridge.command != "state" || cmd == "state" {
+			return false
+		}
+		if bridge.cancel != nil {
+			bridge.cancel()
+		}
+		bridge.generation++
+		bridge.result = ""
+	}
+	bridge.command = cmd
+	// Do not retain credentials or chat text in the pending command marker.
+	if cmd != "state" {
+		bridge.command = "action"
 	}
 	bridge.busy = true
 	g, url, token := bridge.generation, bridge.url, bridge.token
@@ -95,7 +119,7 @@ func ms_send(p *C.char, n C.int) C.int {
 		}
 		bridge.result = out
 	}()
-	return 1
+	return true
 }
 
 //export ms_poll
@@ -111,6 +135,7 @@ func ms_poll(p *C.char, cap C.int) C.int {
 	}
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(p)), n), bridge.result)
 	bridge.result = ""
+	bridge.command = ""
 	return C.int(n)
 }
 
@@ -125,6 +150,7 @@ func ms_reset() {
 	bridge.url = ""
 	bridge.token = ""
 	bridge.result = ""
+	bridge.command = ""
 	bridge.busy = false
 }
 func validName(s string) bool {

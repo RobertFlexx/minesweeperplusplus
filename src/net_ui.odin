@@ -8,7 +8,7 @@ net_action, net_pressed, net_cell_pressed := -1, -1, -1
 net_click_cell := -1
 net_click_kind: string
 net_grid_x: int
-net_grid_y :: 82
+net_grid_y :: 106
 net_initialized: bool
 
 online_open :: proc() {
@@ -29,7 +29,7 @@ net_layout :: proc() {
 	w, h := 360, 350
 	if net_page == .Room {
 		if net_board.w >
-		   0 { w = max(w, net_board.w * TILE + 20); h = net_grid_y + net_board.h * TILE + 174 } else { h = 300 }
+		   0 { w = max(w, net_board.w * TILE + 20); h = net_grid_y + net_board.h * TILE + 174 } else { h = 320 }
 	}
 	window_w = w; window_h = h
 	net_grid_x = (w - net_board.w * TILE) / 2
@@ -53,7 +53,7 @@ net_title :: proc(label: string) {
 net_status :: proc() {
 	r := Rect{5, window_h - 20, window_w - 10, 15}; bevel(r, true, 1)
 	msg := net_str(&net_message)
-	if net_wait && net_last != "state" { msg = "Working..." }
+	if net_wait && net_last == "move" { msg = "Move pending" } else if net_wait && net_last != "state" { msg = "Working..." }
 	text(fit_text(msg, r.w - 8, 9), r.x + 4, r.y + 3, BLACK, 9)
 }
 net_login_ui :: proc() {
@@ -89,7 +89,7 @@ net_home_ui :: proc() {
 		"Create / play",
 		!net_wait && !(net_mode == 6 && net_str(&net_daily) != "ready" && net_daily.n > 0),
 	)
-	net_button(27, {124, 69, 108, 22}, "Quick match", !net_wait && net_mode < 5)
+	net_button(27, {124, 69, 108, 22}, "Quick match", !net_wait && net_mode < 5 && !net_private)
 	net_button(14, {238, 69, 112, 22}, "Leaderboard", !net_wait)
 	if net_mode == 6 && net_str(&net_daily) == "completed" { checkmark(112, 47, GREEN) }
 	text("Room code", 10, 102); net_field(3, {80, 96, 100, 22})
@@ -133,7 +133,7 @@ net_account_ui :: proc() {
 	net_button(33, {186, 244, 158, 24}, "Cancel", !net_wait)
 }
 net_scores_ui :: proc() {
-	net_title("Leaderboard")
+	net_title("Global leaderboard")
 	net_button(10, {10, 28, 124, 22}, net_labels[net_mode], !net_wait)
 	net_button(
 		11,
@@ -142,15 +142,22 @@ net_scores_ui :: proc() {
 		!net_wait && net_mode != 6,
 	)
 	net_button(14, {254, 28, 96, 22}, "Refresh", !net_wait)
-	bevel({10, 58, 340, 217}, true, 1); fill({12, 60, 336, 213}, WHITE)
-	for i in 0 ..< 12 {
-		j := net_list_page * 12 + i; if j >= net_count { break }
-		text(fit_text(net_str(&net_rows[j].label), 326), 17, 63 + i * 17)
+	if net_mode == 6 {
+		net_button(37, {10, 55, 40, 20}, "<", !net_wait && net_rank_offset < 365)
+		center_text(fmt.tprintf("%s UTC", net_str(&net_rank_date)), {54,55,252,20})
+		net_button(38, {310, 55, 40, 20}, ">", !net_wait && net_rank_offset > 0)
+	} else { text("Best times", 12, 61, BLACK, 9) }
+	bevel({10, 80, 340, 174}, true, 1); fill({12, 82, 336, 170}, WHITE)
+	for i in 0 ..< 10 {
+		j := net_list_page * 10 + i; if j >= net_count { break }
+		text(fit_text(net_str(&net_rows[j].label), 326), 17, 85 + i * 16)
 	}
-	if net_count == 0 { text("No scores yet.", 17, 63, SHADOW) }
-	net_button(18, {10, 281, 42, 20}, "<", net_list_page > 0)
-	net_button(19, {58, 281, 42, 20}, ">", (net_list_page + 1) * 12 < net_count)
-	net_button(26, {250, 281, 100, 24}, "Back", !net_wait)
+	if net_count == 0 { text("No scores retained.", 17, 85, SHADOW) }
+	text(fit_text(net_str(&net_rank_personal) if net_rank_personal.n > 0 else "Not ranked", 340, 9), 10, 260, BLACK, 9)
+	text(fmt.tprintf("%d ranked players", net_rank_total), 10, 273, SHADOW, 9)
+	net_button(18, {10, 291, 42, 20}, "<", net_list_page > 0)
+	net_button(19, {58, 291, 42, 20}, ">", (net_list_page + 1) * 10 < net_count)
+	net_button(26, {250, 289, 100, 24}, "Back", !net_wait)
 }
 net_grid :: proc() {
 	b := &net_board; x, y := net_grid_x, net_grid_y
@@ -161,7 +168,7 @@ net_grid :: proc() {
 		net_retry_delay == 0 &&
 		net_countdown == 0 &&
 		net_str(&net_phase) == "playing" &&
-		net_str(&net_role) != "watch" &&
+		net_str(&net_role) != "watch" && !net_spectating &&
 		net_str(&b.phase) == "playing"
 	if net_mouse_press { net_cell_pressed = hover }
 	if playable && hover >= 0 {
@@ -185,29 +192,42 @@ net_room_ui :: proc() {
 	net_button(30, {window_w - 76, 24, 66, 20}, "Leave", !net_wait || net_last == "state")
 	base := 66
 	if net_board.w > 0 {
-		b := &net_board; led(10, 48, b.mines - b.flags); led(window_w - 53, 48, b.ms / 1000)
+		b := &net_board; led(10, 48, b.mines - b.flags); led(window_w - 53, 48, net_elapsed() / 1000)
 		label := net_str(&net_phase)
 		if label ==
-		   "ended" { label = fmt.tprintf("Result: %s", net_str(&net_winner)) } else if net_countdown > 0 { label = fmt.tprintf("Starts in %d", net_countdown) } else if net_str(&net_room_mode) == "relay" { label = fmt.tprintf("Turn: %s", net_str(&net_turn)) } else { label = net_str(&b.phase) }
+		   "ended" { label = fmt.tprintf("Result: %s", net_str(&net_winner)) } else if net_countdown > 0 { label = fmt.tprintf("Starts in %d", net_countdown) } else if net_spectating { label = fmt.tprintf("Watching %s", net_str(&net_view)) } else if net_str(&net_room_mode) == "relay" { label = fmt.tprintf("Turn: %s", net_str(&net_turn)) } else { label = net_str(&b.phase) }
 		center_text(fit_text(label, window_w - 116), {58, 51, window_w - 116, 20})
+		if net_str(&net_phase) == "ended" && net_str(&net_role) == "host" && net_str(&net_room_mode) != "daily" {
+			if net_str(&net_room_mode) == "ranked" {
+				net_button(34, {window_w/2 - 50, 77, 100, 21}, "Rematch", !net_wait || net_last == "state")
+			} else {
+				net_button(34, {window_w/2 - 104, 77, 100, 21}, "Rematch", net_player_count >= 2 && (!net_wait || net_last == "state"))
+				net_button(39, {window_w/2 + 4, 77, 100, 21}, "Lobby", !net_wait || net_last == "state")
+			}
+		} else if net_spectating { center_text("Select a player below", {10, 78, window_w-20, 18}) }
 		net_grid(); base = net_grid_y + b.h * TILE + 8
 	} else {
 		text("Waiting for players.", 10, 49)
+		net_button(35, {10, 67, 100, 20}, "Copy code")
+		net_button(36, {116, 67, 92, 20}, "Private" if net_room_private else "Public", net_str(&net_role) == "host" && (!net_wait || net_last == "state"))
 		net_button(
 			31,
 			{window_w - 106, 46, 96, 20},
 			"Start",
-			net_str(&net_role) == "host" && (!net_wait || net_last == "state"),
+			net_str(&net_role) == "host" && net_player_count >= 2 && (!net_wait || net_last == "state"),
 		)
-		base = 76
+		base = 96
 	}
 	text("Players", 10, base, BLACK, 9)
 	for i in 0 ..< net_player_count {
 		x := 10 + (i % 2) * (window_w / 2); y := base + 13 + (i / 2) * 12
 		r := Rect{x, y - 2, window_w / 2 - 16, 12}; mx, my := mouse()
-		hover := net_str(&net_role) == "watch" && inside(r, mx, my)
-		if hover { fill(r, NAVY); if net_mouse_release { net_action = 100 + i } }
-		text(fit_text(net_str(&net_players[i]), window_w / 2 - 18, 9), x, y, WHITE if hover else BLACK, 9)
+		hover := (net_spectating || net_str(&net_role) == "watch") && inside(r, mx, my)
+		selected := net_spectating && net_str(&net_player_names[i]) == net_str(&net_view)
+		if hover || selected { fill(r, NAVY) }
+		if hover && net_mouse_press { net_pressed = 100 + i }
+		if hover && net_mouse_release && net_pressed == 100 + i { net_action = 100 + i }
+		text(fit_text(net_str(&net_players[i]), window_w / 2 - 18, 9), x, y, WHITE if hover || selected else BLACK, 9)
 	}
 	chat_y := base + 64
 	bevel({10, chat_y, window_w - 20, 47}, true, 1); fill({12, chat_y + 2, window_w - 24, 43}, WHITE)
@@ -219,14 +239,10 @@ net_room_ui :: proc() {
 	if net_board.w == 0 { text("Share the room code to invite a friend.", 10, chat_y + 82, SHADOW, 9) }
 }
 net_submit :: proc(cmd, kind: string) -> bool {
-	if net_wait {
-		if net_last == "state" &&
-		   net_queued.n == 0 { net_set(&net_queued, cmd); net_queue_kind = kind; return true }
-		return false
-	}
-	return net_request(cmd, kind)
+	sent := net_request(cmd, kind)
+	if sent && kind != "move" { net_clear_moves() }
+	return sent
 }
-net_queue_kind: string
 net_do :: proc(id: int) {
 	if id >= 100 &&
 	   id <
@@ -240,7 +256,7 @@ net_do :: proc(id: int) {
 	case 3:
 		net_login(true)
 	case 10:
-		net_mode = (net_mode + 1) % len(net_modes); if net_page == .Scores { net_do(14) }
+		net_mode = (net_mode + 1) % len(net_modes); net_rank_offset = 0; if net_page == .Scores { net_do(14) }
 	case 11:
 		net_diff = (net_diff + 1) % 3; if net_page == .Scores { net_do(14) }
 	case 12:
@@ -256,10 +272,9 @@ net_do :: proc(id: int) {
 			"create",
 		)
 	case 14:
-		_ = net_request(
-			fmt.tprintf("scores\t%s\t%d", net_modes[net_mode], 1 if net_mode == 6 else net_diff),
-			"scores",
-		)
+		if net_page != .Scores { net_rank_offset = 0 }
+		if net_mode == 6 && net_rank_offset > 0 { _ = net_request(fmt.tprintf("scores\tdaily\t1\t%d", net_rank_offset), "scores") }
+		else { _ = net_request(fmt.tprintf("scores\t%s\t%d", net_modes[net_mode], net_diff), "scores") }
 	case 15, 16:
 		_ = net_request(fmt.tprintf("%s\t%s", "join" if id == 15 else "watch", net_input_str(3)), "join")
 	case 17:
@@ -306,6 +321,20 @@ net_do :: proc(id: int) {
 		_ = net_submit("leave", "leave")
 	case 31:
 		_ = net_submit("start", "start")
+	case 34:
+		_ = net_submit("rematch", "rematch")
+	case 35:
+		buf: [257]u8
+		for i in 0 ..< net_room.n { buf[i] = net_room.data[i] }
+		rl.SetClipboardText(cstring(&buf[0])); net_set(&net_message, "Room code copied.")
+	case 36:
+		_ = net_submit("privacy\t0" if net_room_private else "privacy\t1", "privacy")
+	case 37:
+		net_rank_offset = min(365, net_rank_offset + 1); net_do(14)
+	case 38:
+		net_rank_offset = max(0, net_rank_offset - 1); net_do(14)
+	case 39:
+		_ = net_submit("lobby", "lobby")
 	case 32:
 		if net_inputs[4].n >
 		   0 { if net_submit(fmt.tprintf("chat\t%s", net_input_str(4)), "chat") { net_inputs[4] = {} } }

@@ -36,7 +36,8 @@ func Client() *http.Client {
 	// Never send local credentials through an environment-configured proxy.
 	tr.Proxy = nil
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	tr.MaxIdleConnsPerHost = 2
+	tr.ForceAttemptHTTP2 = true
+	tr.MaxIdleConnsPerHost = 4
 	tr.MaxConnsPerHost = 4
 	tr.MaxResponseHeaderBytes = 8192
 	dial := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}

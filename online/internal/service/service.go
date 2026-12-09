@@ -40,7 +40,7 @@ type Room struct {
 	Seed                        uint64
 	Players, Watchers           []string
 	Boards                      map[string]*game.Board
-	Turn                        int
+	Turn, RevisionBase          int
 	Winner                      string
 	Chat                        []string
 	Started, Updated, Ended     time.Time
@@ -269,7 +269,7 @@ func (s *Service) cleanup() {
 				continue
 			}
 		}
-		if r.Phase != "ended" {
+		if r.Phase != "ended" || now.Sub(r.Ended) > 2*time.Minute {
 			for _, n := range append(append([]string{}, r.Players...), r.Watchers...) {
 				if seen, ok := r.Seen[n]; ok && now.Sub(seen) > 2*time.Minute {
 					s.leave(r, n)
@@ -305,7 +305,7 @@ func (s *Service) Command(token, ip, line string) string {
 			return fail("Bad characters")
 		}
 	}
-	if contains([]string{"logout", "rooms", "state", "leave", "start", "cloud_get"}, p[0]) && len(p) != 1 {
+	if contains([]string{"logout", "rooms", "state", "leave", "start", "rematch", "lobby", "cloud_get"}, p[0]) && len(p) != 1 {
 		return fail("Bad command")
 	}
 	if p[0] == "login" || p[0] == "register" {
@@ -326,7 +326,11 @@ func (s *Service) Command(token, ip, line string) string {
 		return fail("Sign in first")
 	}
 	name := ss.Name
-	if s.limited("request:"+name, 600, time.Minute) {
+	budget, key := 1200, "request:"
+	if p[0] == "state" {
+		budget, key = 900, "state:"
+	}
+	if s.limited(key+name, budget, time.Minute) {
 		return fail("Too many requests")
 	}
 	r := s.rooms[s.membership[name]]
@@ -340,6 +344,15 @@ func (s *Service) Command(token, ip, line string) string {
 	case "logout":
 		if len(p) != 1 {
 			return fail("Bad command")
+		}
+		if r != nil {
+			if len(r.Scores) > 0 && !r.Saved {
+				s.persistScores(r)
+				if !r.Saved {
+					return fail("Score not saved; try again")
+				}
+			}
+			s.leave(r, name)
 		}
 		delete(s.sessions, token)
 		return ok("Signed out")
@@ -398,6 +411,9 @@ func (s *Service) Command(token, ip, line string) string {
 		if len(p) != 2 || r != nil {
 			return fail("Leave your room first")
 		}
+		if s.limited("join:"+name, 20, time.Minute) || s.limited("join-ip:"+ip, 120, time.Minute) {
+			return fail("Too many join attempts")
+		}
 		return s.join(name, strings.ToUpper(p[1]), p[0] == "watch")
 	case "start":
 		if r == nil || r.Owner != name || r.Phase != "lobby" {
@@ -407,6 +423,37 @@ func (s *Service) Command(token, ip, line string) string {
 			return fail("Need another player")
 		}
 		return s.start(r, name)
+	case "rematch", "lobby":
+		if r == nil || r.Owner != name || r.Phase != "ended" || r.Mode == "daily" {
+			return fail("Rematch unavailable")
+		}
+		if p[0] == "rematch" && r.Mode != "ranked" && len(r.Players) < 2 {
+			return fail("Need another player")
+		}
+		if p[0] == "lobby" && r.Mode == "ranked" {
+			return fail("Lobby unavailable")
+		}
+		if len(r.Scores) > 0 && !r.Saved {
+			s.persistScores(r)
+			if !r.Saved {
+				return fail("Score not saved; try again")
+			}
+		}
+		if p[0] == "lobby" {
+			if !resetRound(r) {
+				return fail("Create a new room")
+			}
+			r.Phase, r.Updated = "lobby", s.now()
+			return s.snapshot(r, name)
+		}
+		return s.start(r, name)
+	case "privacy":
+		if len(p) != 2 || r == nil || r.Owner != name || r.Phase != "lobby" || (p[1] != "0" && p[1] != "1") {
+			return fail("Privacy unavailable")
+		}
+		r.Private = p[1] == "1"
+		r.Updated = s.now()
+		return s.snapshot(r, name)
 	case "move":
 		if len(p) != 5 || r == nil || r.ID != p[1] {
 			return fail("No matching game")
@@ -418,7 +465,7 @@ func (s *Service) Command(token, ip, line string) string {
 		}
 		return s.move(r, name, rev, i, p[4])
 	case "watch_player":
-		if len(p) != 2 || r == nil || !contains(r.Watchers, name) || !contains(r.Players, p[1]) {
+		if len(p) != 2 || r == nil || !canWatch(r, name) || !contains(r.Players, p[1]) {
 			return fail("Player unavailable")
 		}
 		if r.WatchTargets == nil {
@@ -440,14 +487,26 @@ func (s *Service) Command(token, ip, line string) string {
 		r.Updated = s.now()
 		return s.snapshot(r, name)
 	case "scores":
-		if len(p) != 3 {
+		if len(p) != 3 && len(p) != 4 {
 			return fail("Choose a mode and difficulty")
 		}
 		d, e := strconv.Atoi(p[2])
 		if e != nil || d < 0 || d > 2 || !contains([]string{"race", "duel", "daily", "ranked", "coop", "relay", "survival"}, p[1]) {
 			return fail("Invalid category")
 		}
-		return s.scores(p[1], d, name)
+		day := s.now().UTC().Format("2006-01-02")
+		if len(p) == 4 {
+			date, err := time.Parse("2006-01-02", p[3])
+			today := s.now().UTC().Truncate(24 * time.Hour)
+			if offset, e := strconv.Atoi(p[3]); e == nil && offset >= 0 && offset <= 365 {
+				date, err = today.AddDate(0, 0, -offset), nil
+			}
+			if p[1] != "daily" || err != nil || date.After(today) || date.Before(today.AddDate(0, 0, -365)) {
+				return fail("Invalid ranking date")
+			}
+			day = date.Format("2006-01-02")
+		}
+		return s.scoresForDay(p[1], d, name, day)
 	case "cloud_put":
 		if len(p) != 2 || len(p[1]) != maxCloud*2 {
 			return fail("Invalid save")
@@ -573,9 +632,25 @@ func (s *Service) leave(r *Room, n string) {
 		delete(r.WatchTargets, n)
 		return
 	}
+	turnName := ""
+	if len(r.Players) > 0 {
+		turnName = r.Players[r.Turn%len(r.Players)]
+	}
 	r.Players = remove(r.Players, n)
+	delete(r.WatchTargets, n)
+	for watcher, target := range r.WatchTargets {
+		if target == n {
+			delete(r.WatchTargets, watcher)
+		}
+	}
 	if len(r.Players) > 0 {
 		r.Turn %= len(r.Players)
+		for i, p := range r.Players {
+			if p == turnName {
+				r.Turn = i
+				break
+			}
+		}
 	}
 	if len(r.Players) == 0 {
 		for _, w := range r.Watchers {
@@ -600,7 +675,7 @@ func (s *Service) leave(r *Room, n string) {
 			delete(r.Stages, n)
 			active := false
 			for _, p := range r.Players {
-				if r.Boards[p].Phase == "playing" {
+				if b := r.Boards[p]; b != nil && b.Phase == "playing" {
 					active = true
 					break
 				}
@@ -638,12 +713,17 @@ func (s *Service) start(r *Room, n string) string {
 		}
 		r.Day = day
 	}
+	if !resetRound(r) {
+		return fail("Create a new room")
+	}
 	r.Boards = map[string]*game.Board{}
 	r.Stages = map[string][]Stage{}
 	for _, p := range r.Players {
-		r.Boards[p] = game.New(r.Difficulty, r.Seed)
-		if r.Mode == "coop" || r.Mode == "relay" {
+		if (r.Mode == "coop" || r.Mode == "relay") && r.Boards[r.Players[0]] != nil {
 			r.Boards[p] = r.Boards[r.Players[0]]
+		} else {
+			r.Boards[p] = game.New(r.Difficulty, r.Seed)
+			r.Boards[p].Revision = r.RevisionBase
 		}
 	}
 	r.Updated = s.now()
@@ -659,7 +739,7 @@ func (s *Service) move(r *Room, n string, rev, i int, kind string) string {
 		return fail("Wait for the countdown")
 	}
 	b := r.Boards[n]
-	if b == nil {
+	if b == nil || b.Phase != "playing" {
 		return fail("Board unavailable")
 	}
 	if b.Revision != rev {
@@ -671,6 +751,9 @@ func (s *Service) move(r *Room, n string, rev, i int, kind string) string {
 	ms := s.now().Sub(r.Started).Milliseconds()
 	if e := b.Apply(game.Move{Cell: i, Kind: kind, Player: n, MS: ms}); e != nil {
 		return fail(e.Error())
+	}
+	if b.Revision >= r.RevisionBase {
+		r.RevisionBase = b.Revision + 1
 	}
 	r.Updated = s.now()
 	if len(b.Moves) >= game.MaxMoves && b.Phase == "playing" {
@@ -691,6 +774,9 @@ func (s *Service) move(r *Room, n string, rev, i int, kind string) string {
 			if level < 2 {
 				next := game.New(min(2, r.Difficulty+level+1), stageSeed(r.Seed, level+1))
 				next.Revision = b.Revision + 1
+				if next.Revision >= r.RevisionBase {
+					r.RevisionBase = next.Revision + 1
+				}
 				r.Boards[n] = next
 				return s.snapshot(r, n) + "notice\tNext board\n"
 			}
@@ -728,7 +814,7 @@ func (s *Service) move(r *Room, n string, rev, i int, kind string) string {
 		}
 		all := true
 		for _, p := range r.Players {
-			if r.Boards[p].Phase == "playing" {
+			if b := r.Boards[p]; b != nil && b.Phase == "playing" {
 				all = false
 			}
 		}
@@ -763,6 +849,7 @@ func (s *Service) persistScores(r *Room) {
 }
 func (s *Service) snapshot(r *Room, n string) string {
 	var out strings.Builder
+	out.Grow(1024)
 	role := "player"
 	if contains(r.Watchers, n) {
 		role = "watch"
@@ -775,13 +862,10 @@ func (s *Service) snapshot(r *Room, n string) string {
 		turn = r.Players[r.Turn%len(r.Players)]
 	}
 	fmt.Fprintf(&out, "room\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n", r.ID, r.Mode, r.Phase, r.Difficulty, role, turn, r.Winner)
-	b := r.Boards[n]
-	if b == nil && contains(r.Players, r.WatchTargets[n]) {
-		b = r.Boards[r.WatchTargets[n]]
-	}
-	if b == nil && len(r.Players) > 0 {
-		b = r.Boards[r.Players[0]]
-	}
+	target, watching := viewTarget(r, n)
+	fmt.Fprintf(&out, "view\t%s\t%d\n", target, boolInt(watching))
+	fmt.Fprintf(&out, "privacy\t%d\n", boolInt(r.Private))
+	b := r.Boards[target]
 	if b != nil {
 		elapsed := s.now().Sub(r.Started).Milliseconds()
 		if r.Phase == "ended" {
@@ -853,8 +937,7 @@ func (s *Service) list() string {
 	}
 	return b.String()
 }
-func (s *Service) scores(mode string, d int, n string) string {
-	day := s.now().UTC().Format("2006-01-02")
+func (s *Service) scoresForDay(mode string, d int, n, day string) string {
 	best := map[string]Score{}
 	for _, v := range s.data.Scores {
 		if s.data.Accounts[v.Name].Disabled || v.Mode != mode || v.Difficulty != d || (mode == "daily" && (v.Day != day || v.Generator != game.Generator)) {
@@ -876,33 +959,38 @@ func (s *Service) scores(mode string, d int, n string) string {
 	})
 	var b strings.Builder
 	fmt.Fprintf(&b, "scores\t%s\t%d\n", mode, d)
+	fmt.Fprintf(&b, "rankdate\t%s\t%s\n", day, s.now().UTC().Format("2006-01-02"))
 	if mode == "daily" {
 		if _, ok := best[n]; ok || s.data.Accounts[n].DailyComplete == day {
 			b.WriteString("notice\tDaily completed\n")
 		}
 	}
 	for i, v := range a {
-		if i >= 30 {
-			break
+		if i < 50 {
+			fmt.Fprintf(&b, "score\t%d\t%s\t%d.%03ds\n", i+1, v.Name, v.MS/1000, v.MS%1000)
 		}
-		fmt.Fprintf(&b, "score\t%d\t%s\t%d.%03ds\n", i+1, v.Name, v.MS/1000, v.MS%1000)
+		if v.Name == n {
+			fmt.Fprintf(&b, "personal\t%d\t%d.%03ds\n", i+1, v.MS/1000, v.MS%1000)
+		}
 	}
+	fmt.Fprintf(&b, "ranktotal\t%d\n", len(a))
 	return b.String()
 }
 
 func stageSeed(seed uint64, level int) uint64 { return seed ^ uint64(level)*0x9e3779b97f4a7c15 }
 func (s *Service) dailyStatus(n string) string {
 	day := s.now().UTC().Format("2006-01-02")
-	if s.data.Accounts[n].DailyComplete == day {
+	a := s.data.Accounts[n]
+	if a.DailyComplete == day {
 		return "daily\tcompleted\n"
+	}
+	if a.Daily != day {
+		return "daily\tready\n"
 	}
 	for _, v := range s.data.Scores {
 		if v.Name == n && v.Mode == "daily" && v.Day == day {
 			return "daily\tcompleted\n"
 		}
 	}
-	if s.data.Accounts[n].Daily == day {
-		return "daily\tused\n"
-	}
-	return "daily\tready\n"
+	return "daily\tused\n"
 }

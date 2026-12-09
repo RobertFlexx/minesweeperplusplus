@@ -20,7 +20,7 @@ Left-click to reveal, right-click to flag. Press F2 for a new game or F4 for dai
 
 Open `minesweeper-online.exe` on Windows or run `./minesweeper-online` on macOS or Linux. Keep `msnet.dll` beside the Windows executable. Press F6, enter `https://minesweeper.robertflexx.dev` in **Server**, and sign in or create an account.
 
-The main server has multiplayer rooms and leaderboards. If you're playing on a different server, use its URL in the same field. [Run your own server](online/README.md)
+The main server has multiplayer rooms and leaderboards. Hosts can make a room private, copy its code, and start a rematch. After a loss, select a player to watch. Rankings use verified online games; offline scores stay local. If you're playing on a different server, use its URL in the same field. [Run your own server](online/README.md)
 
 ## Build it yourself
 
