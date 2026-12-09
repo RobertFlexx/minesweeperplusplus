@@ -1,0 +1,2 @@
+# Count the online server/client sources as Go on GitHub.
+*.go linguist-detectable=true
