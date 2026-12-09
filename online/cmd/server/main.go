@@ -1,3 +1,4 @@
+// Command server runs the Minesweeper++ multiplayer server.
 package main
 
 import (
