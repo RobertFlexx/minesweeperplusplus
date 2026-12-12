@@ -35,8 +35,7 @@ type Board struct {
 	Exploded                             int
 	Moves                                []Move
 	adjacent                             []adjacency
-	// changed[i] is how many moves had been applied when cell i last
-	// changed; stamp is the value the move being applied writes.
+	// move count when each cell last changed, and the stamp being written
 	changed []int32
 	stamp   int32
 }
@@ -259,21 +258,29 @@ func (b *Board) Apply(m Move) error {
 	return nil
 }
 
-// Unchanged reports whether a move on cell, chosen by a client that last saw
-// revision rev, still means what the client intended: nothing the move reads
-// has changed since. On a shared board this lets players click different
-// cells at the same time without the slower click being rejected.
+// Unchanged reports whether nothing a move reads has changed since revision rev,
+// so clicks on a shared board at the same time can both land.
 func (b *Board) Unchanged(rev, cell int, kind string) bool {
+	return b.UnchangedSince(rev, cell, kind, len(b.Moves))
+}
+
+// UnchangedSince is Unchanged for a batch: changes after the first own moves are
+// the client's own clicks.
+func (b *Board) UnchangedSince(rev, cell int, kind string, own int) bool {
 	seen := rev - (b.Revision - len(b.Moves))
 	if b.changed == nil || seen < 0 || seen > len(b.Moves) || cell < 0 || cell >= len(b.Cells) {
 		return false
 	}
-	if int(b.changed[cell]) > seen {
+	known := func(c int) bool {
+		v := int(b.changed[c])
+		return v <= seen || v > own
+	}
+	if !known(cell) {
 		return false
 	}
 	if kind == "chord" {
 		for _, n := range b.neighbors(cell) {
-			if int(b.changed[n]) > seen {
+			if !known(n) {
 				return false
 			}
 		}

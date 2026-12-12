@@ -19,8 +19,8 @@ Profile :: struct {
 	achievements, streak, best_streak:  u32,
 	scale:                              int,
 	questions, quick_chord, auto_pause: bool,
-	// The board to open at launch. last_mode is -1 when none is saved, and
-	// custom_mines is 0 when no custom size is saved.
+	sound:                              bool,
+	// board to reopen at launch; last_mode -1 and custom_mines 0 mean none
 	last_mode, last_difficulty:         int,
 	custom_w, custom_h, custom_mines:   int,
 }
@@ -75,7 +75,8 @@ encode :: proc(p: ^Profile) -> [SAVE_SIZE]u8 {
 	if p.questions { flags |= 4 }
 	if p.quick_chord { flags |= 8 }
 	if p.auto_pause { flags |= 16 }
-	// Bits 5-29 hold the last board. Older versions ignore them.
+	if p.sound { flags |= 1 << 30 }
+	// bits 5-29: last board, ignored by older versions
 	if p.last_mode >= 0 && p.last_mode < MODE_COUNT { flags |= u32(p.last_mode + 1) << 5 }
 	flags |= u32(clamp(p.last_difficulty, 0, 3)) << 9
 	if p.custom_mines > 0 {
@@ -107,7 +108,8 @@ decode :: proc(p: ^Profile, b: []u8) -> bool {
 		tmp.achievements = get(b, 4); tmp.streak = get(b, 8); tmp.best_streak = get(b, 12)
 		flags := get(b, 16)
 		tmp.scale = clamp(int(flags & 3), 1, 3); tmp.questions = flags & 4 != 0
-		tmp.quick_chord = flags & 8 != 0; tmp.auto_pause = flags & 16 != 0
+		tmp.quick_chord =
+			flags & 8 != 0; tmp.auto_pause = flags & 16 != 0; tmp.sound = flags & (1 << 30) != 0
 		last := int((flags >> 5) & 15) - 1
 		tmp.last_mode = last if last < MODE_COUNT else -1
 		tmp.last_difficulty = int((flags >> 9) & 3)

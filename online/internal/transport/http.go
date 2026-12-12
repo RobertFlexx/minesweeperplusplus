@@ -22,8 +22,8 @@ func Loopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// Endpoint turns a server address into its command URL. An address typed
-// without a scheme uses HTTPS, or HTTP for this computer.
+// Endpoint returns the command URL for a server address; without a scheme it
+// uses https, or http for this computer.
 func Endpoint(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw != "" && !strings.Contains(raw, "://") {
@@ -46,13 +46,12 @@ func Client() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	// Never send local credentials through an environment-configured proxy.
 	tr.Proxy = nil
-	// Resumed TLS sessions make reconnecting after an idle spell cheaper.
+	// resume TLS sessions after idle spells
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(8)}
 	tr.ForceAttemptHTTP2 = true
 	tr.MaxIdleConnsPerHost = 4
 	tr.MaxConnsPerHost = 4
-	// Retire idle connections before the server's 30 s idle timeout closes
-	// them, so a request is never sent on a connection being torn down.
+	// under the server's 30 s idle timeout, so requests never hit a closing connection
 	tr.IdleConnTimeout = 25 * time.Second
 	tr.MaxResponseHeaderBytes = 8192
 	dial := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
@@ -66,7 +65,16 @@ func Client() *http.Client {
 		}
 		return dial.DialContext(ctx, network, addr)
 	}
-	return &http.Client{Transport: tr, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// each request sets a deadline; waits are held open by the server
+	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// Timeout is how long a command may take, including a wait's hold.
+func Timeout(command string) time.Duration {
+	if strings.HasPrefix(command, "wait\t") {
+		return 40 * time.Second
+	}
+	return 10 * time.Second
 }
 func Request(ctx context.Context, c *http.Client, url, token, command string) (string, error) {
 	if len(command) == 0 || len(command) > MaxMessage {

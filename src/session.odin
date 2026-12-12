@@ -16,8 +16,7 @@ resize :: proc() {
 	rl.SetWindowSize(i32(window_w * scale), i32(window_h * scale))
 	keep_on_screen()
 }
-// keep_on_screen moves the window back onto its monitor when a resize grew it
-// past an edge, such as switching to a larger board.
+// keep_on_screen moves a grown window back onto its monitor
 keep_on_screen :: proc() {
 	mon := rl.GetCurrentMonitor()
 	mp := rl.GetMonitorPosition(mon)
@@ -26,7 +25,7 @@ keep_on_screen :: proc() {
 	w, h := window_w * scale, window_h * scale
 	p := rl.GetWindowPosition()
 	x, y := int(p.x), int(p.y)
-	// Leave room for a title bar above and a taskbar below.
+	// room for a title bar and taskbar
 	nx := clamp(x, mx, mx + max(0, mw - w))
 	ny := clamp(y, my + min(30, max(0, mh - h)), my + max(0, mh - h - 50))
 	if nx != x || ny != y { rl.SetWindowPosition(i32(nx), i32(ny)) }
@@ -61,7 +60,7 @@ set_mode :: proc(m: field.Mode) {
 	if m == .Daily { difficulty = .Intermediate; base_w, base_h, base_mines = field.preset(difficulty) }
 	new_game(); remember_board()
 }
-// remember_board saves the mode and board size to reopen at the next launch.
+// saved so the next launch reopens this board
 remember_board :: proc() {
 	cw, ch, cm := player.custom_w, player.custom_h, player.custom_mines
 	if difficulty == .Custom { cw, ch, cm = base_w, base_h, base_mines }
@@ -74,7 +73,6 @@ remember_board :: proc() {
 	player.custom_w, player.custom_h, player.custom_mines = cw, ch, cm
 	save()
 }
-// restore_board reopens the mode and board size from the last session.
 restore_board :: proc() {
 	if player.last_mode >= 0 && player.last_mode < len(field.Mode) { mode = field.Mode(player.last_mode) }
 	d := field.Difficulty(clamp(player.last_difficulty, 0, 3))

@@ -28,18 +28,22 @@ mark_cell :: proc(i: int) {
 	   board.phase == .Won ||
 	   board.phase == .Lost { return }
 	if mode == .No_Flags { say("No Flags: flags disabled."); return }
+	before := board.flags
 	remember(); field.mark(&board, i)
+	if board.flags != before { play(.Flag) }
 }
 chord_cell :: proc(i: int) {
 	if i < 0 || i >= board.w * board.h || !board.cells[i].open || board.phase != .Playing { return }
 	if board.cells[i].count == 0 { return }
-	ns := field.neighbors(&board, i); flags, closed := 0, 0
+	ns := field.neighbors(&board, i); flagged, closed := 0, 0
 	for j in 0 ..< ns.n {
 		c := board.cells[ns.ids[j]]
-		if c.mark == .Flag { flags += 1 } else if !c.open { closed += 1 }
+		if c.mark == .Flag { flagged += 1 } else if !c.open { closed += 1 }
 	}
-	if flags != int(board.cells[i].count) || closed == 0 { return }
+	if flagged != int(board.cells[i].count) || closed == 0 { return }
+	phase, opened, hits, flags := board.phase, board.opened, board.hits, board.flags
 	remember(); field.chord(&board, i)
+	sound_after(phase, opened, hits, flags)
 }
 hint_cell :: proc() {
 	if paused { return }
@@ -72,6 +76,8 @@ try_reveal :: proc(i: int) {
 	   board.phase == .Lost { return }
 	remember()
 	was_ready := !board.placed
+	phase, opened, hits, flags := board.phase, board.opened, board.hits, board.flags
+	defer sound_after(phase, opened, hits, flags)
 	if !field.reveal(&board, i) &&
 	   mode == .Logic &&
 	   !board.placed &&

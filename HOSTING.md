@@ -63,4 +63,6 @@ docker compose up -d
 
 The container runs as uid 10001, so create `backups/` with `mkdir -p backups && chown 10001 backups` first.
 
+**Connections:** each player in a room keeps one request open while it waits for updates, so cloudflared holds about one connection to the server per player. The server allows 2048 by default (`-max-conns` to change it).
+
 **Client IPs:** requests reach the server from 127.0.0.1, so for plain HTTP from loopback the server takes the player's address from Cloudflare's `CF-Connecting-IP` header. Per-IP login limits (12 per minute) therefore apply to each player separately. The header is ignored on TLS and non-loopback connections, where it could be forged.

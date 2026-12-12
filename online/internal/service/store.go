@@ -61,11 +61,47 @@ type Score struct {
 	Moves           []game.Move
 	Stages          []Stage `json:",omitempty"`
 }
+
+// Player is the public side of an account.
+type Player struct {
+	Joined                                             string `json:",omitempty"`
+	Avatar                                             string `json:",omitempty"`
+	Elo, Peak, Rated                                   int    `json:",omitempty"`
+	RankedWins, RankedLosses, CasualWins, CasualLosses int    `json:",omitempty"`
+}
+
+// Match is one finished round. Rated matches changed Elo; ranked ones count
+// toward ranked records.
+type Match struct {
+	Time       int64
+	Mode       string
+	Difficulty int
+	Ranked     bool `json:",omitempty"`
+	Rated      bool `json:",omitempty"`
+	MS         int64
+	Players    []MatchPlayer
+}
+
+// MatchPlayer is one player's result. Void means no result, as when a partner
+// abandons a co-op game.
+type MatchPlayer struct {
+	Name     string
+	Place    int
+	Progress int
+	Won      bool `json:",omitempty"`
+	Left     bool `json:",omitempty"`
+	Void     bool `json:",omitempty"`
+	Elo      int  `json:",omitempty"`
+	Delta    int  `json:",omitempty"`
+}
+
 type disk struct {
 	Sequence uint64 `json:",omitempty"`
 	Secret   string
 	Accounts map[string]Account
 	Scores   []Score
+	Players  map[string]Player `json:",omitempty"`
+	Matches  []Match           `json:",omitempty"`
 }
 
 func load(path string) (disk, error) {
@@ -73,7 +109,7 @@ func load(path string) (disk, error) {
 	f, e := os.Open(path)
 	if errors.Is(e, os.ErrNotExist) {
 		s, e := randomHex(32)
-		return disk{Secret: s, Accounts: map[string]Account{}}, e
+		return disk{Secret: s, Accounts: map[string]Account{}, Players: map[string]Player{}}, e
 	}
 	if e != nil {
 		return d, e
@@ -113,8 +149,50 @@ func load(path string) (disk, error) {
 				}
 			}
 		}
+		if d.Players == nil {
+			d.Players = map[string]Player{}
+		}
+		for name, p := range d.Players {
+			if !validPlayer(p) {
+				return d, fmt.Errorf("invalid player record: %s", name)
+			}
+			// drop stats without an account rather than refuse to start
+			if _, ok := d.Accounts[name]; !ok {
+				delete(d.Players, name)
+			}
+		}
+		if len(d.Matches) > maxMatches {
+			return d, errors.New("too many matches")
+		}
+		for _, m := range d.Matches {
+			if !validMatch(m) {
+				return d, errors.New("invalid match record")
+			}
+		}
 	}
 	return d, e
+}
+
+func validPlayer(p Player) bool {
+	if p.Avatar != "" && !validAvatar(p.Avatar) {
+		return false
+	}
+	return p.Elo >= 0 && p.Peak >= 0 && p.Rated >= 0 && p.RankedWins >= 0 && p.RankedLosses >= 0 && p.CasualWins >= 0 && p.CasualLosses >= 0
+}
+
+func validMatch(m Match) bool {
+	if len(m.Players) == 0 || len(m.Players) > 8 || m.Difficulty < 0 || m.Difficulty > 2 || m.MS < 0 {
+		return false
+	}
+	if !contains(roomModes, m.Mode) && m.Mode != "ranked" && m.Mode != "daily" {
+		return false
+	}
+	for _, p := range m.Players {
+		if !validName(p.Name) || p.Place < 1 || p.Place > len(m.Players) || p.Progress < 0 || p.Progress > 100 {
+			return false
+		}
+	}
+	return true
 }
 func save(path string, d disk) error {
 	b, e := json.Marshal(d)

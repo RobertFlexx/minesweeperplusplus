@@ -5,9 +5,7 @@ import (
 	"time"
 )
 
-// maxRateKeys bounds the general limiter. Unauthenticated clients can only
-// add per-address keys, so reaching it evicts entries instead of refusing new
-// clients: a full table must never lock everyone out.
+// A full limiter evicts rather than refuses, so a flood cannot lock everyone out.
 const maxRateKeys = 16384
 
 type rate struct {
@@ -22,8 +20,7 @@ type limiter struct {
 
 func newLimiter(max int) limiter { return limiter{entries: map[string]rate{}, max: max} }
 
-// hit counts one event for key and reports whether the key is over n events
-// in the current period.
+// hit counts an event and reports whether key is over n per period.
 func (l *limiter) hit(key string, n int, period time.Duration, now time.Time) bool {
 	r, ok := l.entries[key]
 	if !ok || now.Sub(r.Start) >= period {
@@ -40,8 +37,7 @@ func (l *limiter) hit(key string, n int, period time.Duration, now time.Time) bo
 	return false
 }
 
-// evict drops finished windows, then arbitrary entries (map order is random)
-// until an eighth of the table is free, so floods cost amortized O(1).
+// evict drops expired windows, then random ones until an eighth is free.
 func (l *limiter) evict(now time.Time) {
 	l.prune(now)
 	target := l.max - l.max/8
@@ -53,8 +49,7 @@ func (l *limiter) evict(now time.Time) {
 	}
 }
 
-// prune drops windows that can no longer limit anything. Every period in use
-// is at most a minute.
+// prune drops windows older than any period in use.
 func (l *limiter) prune(now time.Time) {
 	for k, v := range l.entries {
 		if now.Sub(v.Start) > 2*time.Minute {
@@ -63,9 +58,7 @@ func (l *limiter) prune(now time.Time) {
 	}
 }
 
-// rateKey names the network a request came from. IPv6 clients are grouped by
-// /64, the smallest block a home or cloud network normally receives, so
-// rotating addresses inside one network does not multiply its budget.
+// rateKey groups IPv6 clients by /64 so rotating addresses gains nothing.
 func rateKey(addr string) string {
 	if host, _, err := net.SplitHostPort(addr); err == nil {
 		addr = host

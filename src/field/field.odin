@@ -206,3 +206,27 @@ advance :: proc(g: ^Game, dt: f64) {
 		g.elapsed = f64(blitz_limit(g)); g.phase = .Lost
 	}
 }
+
+// 3BV: openings plus the numbers not next to one
+bbbv :: proc(g: ^Game) -> int {
+	seen: [CAP]bool
+	q: [CAP]int
+	n := 0
+	for i in 0 ..< g.w * g.h {
+		if g.cells[i].mine || g.cells[i].count != 0 || seen[i] { continue }
+		n += 1
+		head, tail := 0, 1
+		q[0] = i; seen[i] = true
+		for head < tail {
+			k := q[head]; head += 1
+			if g.cells[k].count != 0 { continue }
+			ns := neighbors(g, k)
+			for j in 0 ..< ns.n {
+				v := ns.ids[j]
+				if !seen[v] && !g.cells[v].mine { seen[v] = true; q[tail] = v; tail += 1 }
+			}
+		}
+	}
+	for i in 0 ..< g.w * g.h { if !g.cells[i].mine && !seen[i] { n += 1 } }
+	return n
+}

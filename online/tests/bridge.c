@@ -36,6 +36,7 @@ int main(int argc, char **argv) {
     request("rooms", "daily\tready");
     request("create\tranked\t0\t1", "board\t9\t9\t10");
     request("state", "room\t");
+    request("wait\t999999", "version\t");
     request("leave", "ok\tLeft room");
     request("change_password\tcorrect-horse-83\tnew-correct-horse-83",
             "ok\tPassword changed; sign in again");

@@ -36,7 +36,7 @@ func (s *Service) Admin(action, name string) (string, error) {
 	default:
 		return "", errors.New("unknown admin action")
 	}
-	// Every action signs the account out everywhere, including remembered devices.
+	// sign out every device
 	a.Sessions = nil
 	if err := s.commit(transaction{Accounts: map[string]Account{name: a}}); err != nil {
 		return "", err

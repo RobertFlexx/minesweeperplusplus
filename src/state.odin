@@ -80,3 +80,5 @@ secret_pixel, secret_theme: bool
 notice: string
 notice_until: f64
 last_frame: f64
+// 3BV of the last win
+last_bbbv: int

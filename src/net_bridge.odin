@@ -15,7 +15,7 @@ when ONLINE {
 		ms_reset :: proc "c" () ---
 		// 0: remember the server and name, 1: also stay signed in.
 		ms_remember :: proc "c" (mode: i32) ---
-		// Writes "server\tname\tsigned" and returns its length, or 0.
+		// fills p with "server\tname\tsigned\tkeep"; returns its length or 0
 		ms_restore :: proc "c" (p: rawptr, n: i32) -> i32 ---
 	}
 } else {

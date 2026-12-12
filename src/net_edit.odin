@@ -3,10 +3,12 @@ package minesweeper
 import rl "vendor:raylib"
 
 Net_Input :: struct {
-	data:                     [128]u8,
+	data:                     [256]u8,
 	n, caret, anchor, scroll: int,
 }
-net_inputs: [8]Net_Input
+// 0-2 sign-in, 3 room code, 4 chat, 5-7 passwords, 8 find player, 9 image path
+net_inputs: [10]Net_Input
+net_secret :: proc(i: int) -> bool { return (i == 2 && !net_show_password) || (i >= 5 && i <= 7) }
 net_focus := -1
 net_drag: bool
 net_caret_at: f64
@@ -23,7 +25,7 @@ net_edit_insert :: proc(e: ^Net_Input, s: string) -> bool {
 	lo, hi := min(e.caret, e.anchor), max(e.caret, e.anchor)
 	if e.n - hi + lo + len(s) > len(e.data) { return false }
 	for c in s { if c < 32 || c > 126 { return false } }
-	data: [128]u8
+	data: [256]u8
 	for i in 0 ..< lo { data[i] = e.data[i] }
 	for i in 0 ..< len(s) { data[lo + i] = s[i] }
 	for i in hi ..< e.n { data[lo + len(s) + i - hi] = e.data[i] }
@@ -31,13 +33,13 @@ net_edit_insert :: proc(e: ^Net_Input, s: string) -> bool {
 }
 net_edit_copy :: proc(e: ^Net_Input) {
 	lo, hi := min(e.caret, e.anchor), max(e.caret, e.anchor); if lo == hi { return }
-	buf: [129]u8
+	buf: [257]u8
 	for i in lo ..< hi { buf[i - lo] = e.data[i] }; rl.SetClipboardText(cstring(&buf[0]))
 }
 net_edit_key :: proc() {
 	if rl.IsKeyPressed(.TAB) {
 		if net_page ==
-		   .Login { net_focus = (net_focus + 3 + (-1 if shift_down() else 1)) % 3; if net_focus < 0 { net_focus = 0 } } else if net_page == .Account { if net_focus < 5 || net_focus > 7 { net_focus = 7 if shift_down() else 5 } else { net_focus = 5 + (net_focus - 5 + 3 + (-1 if shift_down() else 1)) % 3 } } else if net_page == .Home { net_focus = 3 } else if net_page == .Room { net_focus = 4 }
+		   .Login { net_focus = (net_focus + 3 + (-1 if shift_down() else 1)) % 3; if net_focus < 0 { net_focus = 0 } } else if net_page == .Account { if net_focus < 5 || net_focus > 7 { net_focus = 7 if shift_down() else 5 } else { net_focus = 5 + (net_focus - 5 + 3 + (-1 if shift_down() else 1)) % 3 } } else if net_page == .Home { net_focus = 3 } else if net_page == .Room { net_focus = 4 } else if net_page == .Profile { net_focus = 8 } else if net_page == .Avatar { net_focus = 9 }
 		if net_focus >= 0 { e := &net_inputs[net_focus]; e.anchor = 0; e.caret = e.n }
 	}
 	if net_focus < 0 {for rl.GetCharPressed() != 0 {  }
@@ -46,10 +48,8 @@ net_edit_key :: proc() {
 	e := &net_inputs[net_focus]; shift := shift_down()
 	if command_down() {
 		if rl.IsKeyPressed(.A) { e.anchor = 0; e.caret = e.n }
-		if rl.IsKeyPressed(.C) && net_focus != 2 && net_focus < 5 { net_edit_copy(e) }
-		if rl.IsKeyPressed(.X) &&
-		   net_focus != 2 &&
-		   net_focus < 5 { net_edit_copy(e); _ = net_edit_insert(e, "") }
+		if rl.IsKeyPressed(.C) && !net_secret(net_focus) { net_edit_copy(e) }
+		if rl.IsKeyPressed(.X) && !net_secret(net_focus) { net_edit_copy(e); _ = net_edit_insert(e, "") }
 		if rl.IsKeyPressed(
 			.V,
 		) { c := rl.GetClipboardText(); if c != nil { _ = net_edit_insert(e, string(c)) } }
@@ -90,7 +90,7 @@ net_field :: proc(i: int, r: Rect) {
 	for j in e.scroll ..< min(e.n, e.scroll + slots) {
 		x := r.x + 4 + (j - e.scroll) * 7; chosen := active && j >= lo && j < hi
 		if chosen { rect(x, r.y + 3, 7, r.h - 6, NAVY) }
-		masked := (i == 2 && !net_show_password) || i >= 5
+		masked := net_secret(i)
 		text("*" if masked else string(e.data[j:j + 1]), x, r.y + 5, WHITE if chosen else BLACK)
 	}
 	if active &&

@@ -19,7 +19,17 @@ status_line :: proc() -> string {
 		if !board.placed { return "Daily: start at the marked square." }
 		return fmt.tprintf("Daily | %s", date_label(daily_day))
 	}
-	if board.phase == .Won { return "Board cleared." }
+	if board.phase == .Won {
+		if last_bbbv > 0 && board.elapsed > 0 && mode != .Practice {
+			return fmt.tprintf(
+				"Cleared in %.2fs | 3BV %d | %.2f 3BV/s",
+				board.elapsed,
+				last_bbbv,
+				f64(last_bbbv) / board.elapsed,
+			)
+		}
+		return "Board cleared."
+	}
 	if board.phase ==
 	   .Lost { return "Time expired!" if mode == .Blitz && board.exploded < 0 else "Game over." }
 	if mode == .Three_Lives { return fmt.tprintf("Three Lives  |  %d remaining", 3 - board.hits) }

@@ -57,7 +57,7 @@ func (s *Service) changePassword(token string, p []string) string {
 	}
 	latest.Salt = salt
 	latest.Hash = hash
-	// A new password signs every device out, including remembered ones.
+	// sign out every device
 	latest.Sessions = nil
 	if err = s.commit(transaction{Accounts: map[string]Account{ss.Name: latest}}); err != nil {
 		return fail("Could not save password")

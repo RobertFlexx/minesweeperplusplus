@@ -41,6 +41,7 @@ test:
 	$(ODIN) test src/field
 	$(ODIN) test src/profile
 	$(ODIN) test src/edit
+	$(ODIN) test src/avatar
 
 debug:
 	$(ODIN) build src -out:minesweeper$(EXE) -debug

@@ -60,5 +60,6 @@ func resetRound(r *Room) bool {
 	r.Turn, r.Winner = 0, ""
 	r.Started, r.Ended, r.NextSave = time.Time{}, time.Time{}, time.Time{}
 	r.Saved, r.Scores = false, nil
+	r.Roster, r.Left, r.Match = nil, nil, nil
 	return true
 }

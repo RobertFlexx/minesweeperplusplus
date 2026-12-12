@@ -2,14 +2,12 @@
 package service
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
+	"context"
 	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"log"
-	"minesweeperplusplus/online/internal/game"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,34 +22,6 @@ const maxCloud = 6360
 const maxReplayMoves = 400000
 const cleanupInterval = 15 * time.Second
 
-// roomModes can be chosen in a lobby. Ranked and daily rooms start at once.
-var roomModes = []string{"race", "duel", "coop", "relay", "survival"}
-
-func capacity(mode string) int {
-	if mode == "duel" {
-		return 2
-	}
-	return 8
-}
-
-type Room struct {
-	ID, Owner, Mode, Phase, Day string
-	Difficulty                  int
-	Private                     bool
-	Seed                        uint64
-	Players, Watchers           []string
-	Boards                      map[string]*game.Board
-	Turn, RevisionBase          int
-	Winner                      string
-	Chat                        []string
-	Started, Updated, Ended     time.Time
-	Stages                      map[string][]Stage
-	WatchTargets                map[string]string
-	Saved                       bool
-	NextSave                    time.Time
-	Scores                      []Score
-	Seen                        map[string]time.Time
-}
 type Service struct {
 	// ckpt serializes checkpoints. Acquire it before mu, never after.
 	ckpt          sync.Mutex
@@ -71,6 +41,13 @@ type Service struct {
 	journalReady  bool
 	renewRetry    time.Time
 	storageErr    error
+	waitHold      time.Duration
+	// last request per player, for the online count and status
+	active map[string]time.Time
+	// players removed by a host, told once
+	kicked map[string]time.Time
+	// emptied rooms whose results are not saved yet
+	orphans []*Room
 }
 
 func New(path string) (*Service, error) {
@@ -78,15 +55,14 @@ func New(path string) (*Service, error) {
 	if e != nil {
 		return nil, e
 	}
-	// Databases written before DailyComplete existed record completion only in
-	// scores. Fold it into the accounts once so status checks stay O(1).
+	// older databases record daily completion only in scores
 	for _, v := range d.Scores {
 		if a, ok := d.Accounts[v.Name]; ok && v.Mode == "daily" && a.DailyComplete < v.Day {
 			a.DailyComplete = v.Day
 			d.Accounts[v.Name] = a
 		}
 	}
-	s := &Service{path: path, data: d, sessions: map[string]session{}, rooms: map[string]*Room{}, membership: map[string]string{}, rates: newLimiter(maxRateKeys), nameRates: newLimiter(0), authSlots: make(chan struct{}, 4), now: time.Now, registration: true, checkpointSeq: d.Sequence}
+	s := &Service{path: path, data: d, sessions: map[string]session{}, rooms: map[string]*Room{}, membership: map[string]string{}, rates: newLimiter(maxRateKeys), nameRates: newLimiter(0), authSlots: make(chan struct{}, 4), now: time.Now, registration: true, checkpointSeq: d.Sequence, waitHold: defaultWaitHold, active: map[string]time.Time{}, kicked: map[string]time.Time{}}
 	if e = s.checkpoint(); e != nil {
 		return nil, e
 	}
@@ -101,8 +77,7 @@ func (s *Service) SetRegistration(enabled bool) {
 	s.registration = enabled
 }
 
-// Maintain runs periodic cleanup and, when enough transactions have built
-// up, a checkpoint that does not block requests.
+// Maintain runs cleanup and, when due, a checkpoint that doesn't block requests.
 func (s *Service) Maintain() {
 	s.mu.Lock()
 	s.cleanup()
@@ -127,13 +102,16 @@ func (s *Service) Flush() error {
 	defer s.ckpt.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Empty the journal first so the score writes below never need a
-	// checkpoint of their own. If that fails, still try to journal scores.
+	// empty the journal first so score writes never need a checkpoint
 	err := s.checkpoint()
+	rooms := append([]*Room(nil), s.orphans...)
 	for _, r := range s.rooms {
+		rooms = append(rooms, r)
+	}
+	for _, r := range rooms {
 		r.NextSave = time.Time{}
 		s.persistScores(r)
-		if len(r.Scores) > 0 && !r.Saved {
+		if r.unsaved() {
 			err = fmt.Errorf("unsaved room %s", r.ID)
 		}
 	}
@@ -196,9 +174,7 @@ func (s *Service) auth(p []string, ip string) string {
 		return fail("Registration closed")
 	}
 	a, exists := s.data.Accounts[name]
-	// Only existing accounts get a per-name budget: guessing a missing
-	// account's password is pointless, and tracking arbitrary names would let
-	// any client grow the table without bound.
+	// per-name budgets only for real accounts, so made-up names cannot grow the table
 	if s.limited("auth:"+ip, 12, time.Minute) || (exists && s.nameRates.hit(name, 8, time.Minute, s.now())) {
 		s.mu.Unlock()
 		return fail("Try again in a minute")
@@ -229,7 +205,7 @@ func (s *Service) auth(p []string, ip string) string {
 		if !ok || current.Disabled || current.Hash != a.Hash || current.Salt != a.Salt {
 			return fail("Invalid name or password")
 		}
-		// Commit the account as it is now, not as it was before hashing.
+		// use the current record, not the copy from before hashing
 		a = current
 	} else {
 		if !s.registration {
@@ -247,11 +223,15 @@ func (s *Service) auth(p []string, ip string) string {
 	if e != nil {
 		return fail("Server error")
 	}
-	if e := s.commit(transaction{Accounts: map[string]Account{name: a}}); e != nil {
+	tx := transaction{Accounts: map[string]Account{name: a}}
+	if p[0] == "register" {
+		tx.Players = map[string]Player{name: {Joined: s.now().UTC().Format("2006-01-02")}}
+	}
+	if e := s.commit(tx); e != nil {
 		if p[0] == "register" {
 			return fail("Could not save account")
 		}
-		// Still let the player in; this session just ends at a restart.
+		// sign in anyway; this session ends at the next restart
 		s.sessions[tokenKey(token)] = session{name, s.now().Add(sessionTTL)}
 		return "auth\t" + token + "\t" + name + "\n"
 	}
@@ -271,12 +251,31 @@ func (s *Service) cleanup() {
 	}
 	s.rates.prune(now)
 	s.nameRates.prune(now)
+	for n, t := range s.active {
+		if now.Sub(t) > onlineFor {
+			delete(s.active, n)
+		}
+	}
+	for n, t := range s.kicked {
+		if now.Sub(t) > 10*time.Minute {
+			delete(s.kicked, n)
+		}
+	}
+	// retry results of emptied rooms
+	kept := s.orphans[:0]
+	for _, r := range s.orphans {
+		if s.persistScores(r); r.unsaved() {
+			kept = append(kept, r)
+		}
+	}
+	s.orphans = kept[:min(len(kept), maxRooms)]
 	for id, r := range s.rooms {
-		if len(r.Scores) > 0 && !r.Saved {
+		if r.unsaved() {
 			s.persistScores(r)
-			if !r.Saved {
+			if r.unsaved() {
 				continue
 			}
+			r.touch()
 		}
 		if r.Phase != "ended" || now.Sub(r.Ended) > 2*time.Minute {
 			for _, n := range append(append([]string{}, r.Players...), r.Watchers...) {
@@ -295,15 +294,26 @@ func (s *Service) cleanup() {
 				}
 			}
 			delete(s.rooms, id)
+			r.touch()
 		}
 	}
 }
+
+// Command runs one protocol line for the client holding token.
 func (s *Service) Command(token, ip, line string) string {
+	return s.CommandContext(context.Background(), token, ip, line)
+}
+
+// readOnly commands change nothing other players see.
+var readOnly = map[string]bool{"state": true, "wait": true, "rooms": true, "scores": true, "cloud_get": true, "cloud_put": true, "profile": true, "avatars": true, "avatar_set": true, "watch_player": true}
+
+// CommandContext is Command with a context that ends a held wait.
+func (s *Service) CommandContext(ctx context.Context, token, ip, line string) string {
 	ip = rateKey(ip)
 	if len(line) == 0 || len(line) > 32768 {
 		return fail("Bad command")
 	}
-	// SplitN keeps a line of thousands of tabs from allocating thousands of strings.
+	// SplitN bounds the work for a line of many tabs
 	p := strings.SplitN(line, "\t", 9)
 	if len(p) > 8 {
 		return fail("Bad command")
@@ -336,9 +346,14 @@ func (s *Service) Command(token, ip, line string) string {
 	}
 	s.renew(sessionKey, ss)
 	name := ss.Name
+	s.active[name] = s.now()
 	budget, bucket := 1200, "request:"
-	if p[0] == "state" {
+	switch p[0] {
+	case "state":
 		budget, bucket = 900, "state:"
+	case "wait":
+		// waits are cheap and frequent on a busy shared board
+		budget, bucket = 3000, "wait:"
 	}
 	if s.limited(bucket+name, budget, time.Minute) {
 		return fail("Too many requests")
@@ -350,15 +365,26 @@ func (s *Service) Command(token, ip, line string) string {
 		}
 		r.Seen[name] = s.now()
 	}
+	if p[0] == "wait" {
+		return s.wait(ctx, sessionKey, name, p)
+	}
+	// touch first so the reply already carries the new version
+	if r != nil && !readOnly[p[0]] {
+		r.touch()
+	}
+	return s.dispatch(name, sessionKey, ip, r, p)
+}
+
+func (s *Service) dispatch(name, sessionKey, ip string, r *Room, p []string) string {
 	switch p[0] {
 	case "logout":
 		if len(p) != 1 {
 			return fail("Bad command")
 		}
 		if r != nil {
-			if len(r.Scores) > 0 && !r.Saved {
+			if r.unsaved() {
 				s.persistScores(r)
-				if !r.Saved {
+				if r.unsaved() {
 					return fail("Score not saved; try again")
 				}
 			}
@@ -369,17 +395,17 @@ func (s *Service) Command(token, ip, line string) string {
 		}
 		return ok("Signed out")
 	case "rooms":
-		return s.list() + s.dailyStatus(name)
+		return s.list() + s.online() + s.dailyStatus(name)
 	case "state":
 		if r == nil {
-			return fail("No room")
+			return s.noRoom(name)
 		}
 		return s.snapshot(r, name)
 	case "leave":
 		if r != nil {
-			if len(r.Scores) > 0 && !r.Saved {
+			if r.unsaved() {
 				s.persistScores(r)
-				if !r.Saved {
+				if r.unsaved() {
 					return fail("Score not saved; try again")
 				}
 			}
@@ -387,14 +413,14 @@ func (s *Service) Command(token, ip, line string) string {
 		}
 		return ok("Left room")
 	case "create":
-		if len(p) != 4 || r != nil {
+		if (len(p) != 4 && len(p) != 5) || r != nil {
 			return fail("Leave your room first")
 		}
 		d, e := strconv.Atoi(p[2])
-		if e != nil || d < 0 || d > 2 || !contains([]string{"race", "duel", "coop", "relay", "daily", "ranked", "survival"}, p[1]) || (p[3] != "0" && p[3] != "1") {
+		if e != nil || d < 0 || d > 2 || !contains([]string{"race", "duel", "coop", "relay", "daily", "ranked", "survival"}, p[1]) || (p[3] != "0" && p[3] != "1") || (len(p) == 5 && p[4] != "0" && p[4] != "1") {
 			return fail("Invalid room settings")
 		}
-		return s.create(name, p[1], d, p[3] == "1")
+		return s.create(name, p[1], d, p[3] == "1", len(p) == 5 && p[4] == "1")
 	case "quick":
 		if len(p) != 3 || r != nil {
 			return fail("Leave your room first")
@@ -408,13 +434,15 @@ func (s *Service) Command(token, ip, line string) string {
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
+		// Quick matches in competitive modes are rated.
+		rated := ratedMode(p[1])
 		for _, id := range ids {
 			q := s.rooms[id]
-			if !q.Private && q.Phase == "lobby" && q.Mode == p[1] && q.Difficulty == d && len(q.Players) < capacity(q.Mode) {
+			if !q.Private && q.Phase == "lobby" && q.Mode == p[1] && q.Difficulty == d && q.Rated == rated && len(q.Players) < capacity(q.Mode) && !q.Banned[name] {
 				return s.join(name, id, false)
 			}
 		}
-		return s.create(name, p[1], d, false)
+		return s.create(name, p[1], d, false, rated)
 	case "join", "watch":
 		if len(p) != 2 || r != nil {
 			return fail("Leave your room first")
@@ -441,9 +469,9 @@ func (s *Service) Command(token, ip, line string) string {
 		if p[0] == "lobby" && r.Mode == "ranked" {
 			return fail("Lobby unavailable")
 		}
-		if len(r.Scores) > 0 && !r.Saved {
+		if r.unsaved() {
 			s.persistScores(r)
-			if !r.Saved {
+			if r.unsaved() {
 				return fail("Score not saved; try again")
 			}
 		}
@@ -470,6 +498,27 @@ func (s *Service) Command(token, ip, line string) string {
 			r.Mode, r.Difficulty, r.Updated = p[1], d, s.now()
 		}
 		return s.snapshot(r, name)
+	case "rated":
+		if len(p) != 2 || r == nil || r.Owner != name || r.Phase != "lobby" || (p[1] != "0" && p[1] != "1") {
+			return fail("Rating unavailable")
+		}
+		if p[1] == "1" && !ratedMode(r.Mode) {
+			return fail("Race, duel and survival can be rated")
+		}
+		r.Rated = p[1] == "1"
+		r.Updated = s.now()
+		return s.snapshot(r, name)
+	case "kick":
+		if len(p) != 2 || r == nil || r.Owner != name || r.Phase != "lobby" || p[1] == name || (!contains(r.Players, p[1]) && !contains(r.Watchers, p[1])) {
+			return fail("Player unavailable")
+		}
+		s.leave(r, p[1])
+		if r.Banned == nil {
+			r.Banned = map[string]bool{}
+		}
+		r.Banned[p[1]] = true
+		s.kicked[p[1]] = s.now()
+		return s.snapshot(r, name)
 	case "privacy":
 		if len(p) != 2 || r == nil || r.Owner != name || r.Phase != "lobby" || (p[1] != "0" && p[1] != "1") {
 			return fail("Privacy unavailable")
@@ -487,6 +536,21 @@ func (s *Service) Command(token, ip, line string) string {
 			return fail("Invalid move")
 		}
 		return s.move(r, name, rev, i, p[4])
+	case "moves":
+		if len(p) != 4 || r == nil || r.ID != p[1] {
+			return fail("No matching game")
+		}
+		rev, e := strconv.Atoi(p[2])
+		if e != nil {
+			return fail("Invalid move")
+		}
+		return s.moves(r, name, rev, p[3])
+	case "profile":
+		return s.profile(p)
+	case "avatars":
+		return s.avatars(p)
+	case "avatar_set":
+		return s.setAvatar(name, p)
 	case "watch_player":
 		if len(p) != 2 || r == nil || !canWatch(r, name) || !contains(r.Players, p[1]) {
 			return fail("Player unavailable")
@@ -512,6 +576,9 @@ func (s *Service) Command(token, ip, line string) string {
 	case "scores":
 		if len(p) != 3 && len(p) != 4 {
 			return fail("Choose a mode and difficulty")
+		}
+		if p[1] == "rating" && len(p) == 3 {
+			return s.ratings(name)
 		}
 		d, e := strconv.Atoi(p[2])
 		if e != nil || d < 0 || d > 2 || !contains([]string{"race", "duel", "daily", "ranked", "coop", "relay", "survival"}, p[1]) {
@@ -586,429 +653,4 @@ func validSave(b []byte) bool {
 		}
 	}
 	return true
-}
-func (s *Service) create(n, m string, d int, private bool) string {
-	if len(s.rooms) >= maxRooms {
-		return fail("Room limit reached")
-	}
-	id, e := randomHex(4)
-	if e != nil {
-		return fail("Server error")
-	}
-	id = strings.ToUpper(id)
-	if s.rooms[id] != nil {
-		return fail("Try again")
-	}
-	r := &Room{ID: id, Owner: n, Mode: m, Difficulty: d, Private: private, Phase: "lobby", Players: []string{n}, Updated: s.now(), Seen: map[string]time.Time{n: s.now()}}
-	if m == "daily" {
-		r.Difficulty = 1
-		r.Private = true
-	}
-	if m == "ranked" {
-		r.Private = true
-	}
-	s.rooms[id] = r
-	s.membership[n] = id
-	if m == "daily" || m == "ranked" {
-		res := s.start(r, n)
-		if strings.HasPrefix(res, "error\t") {
-			delete(s.rooms, id)
-			delete(s.membership, n)
-		}
-		return res
-	}
-	return s.snapshot(r, n)
-}
-func (s *Service) join(n, id string, watch bool) string {
-	r := s.rooms[id]
-	if r == nil || r.Phase == "ended" {
-		return fail("Room not found")
-	}
-	if watch {
-		if len(r.Watchers) >= 16 || r.Mode == "daily" || r.Mode == "ranked" {
-			return fail("Spectating unavailable")
-		}
-		r.Watchers = append(r.Watchers, n)
-	} else {
-		if r.Phase != "lobby" || len(r.Players) >= capacity(r.Mode) {
-			return fail("Room is full or started")
-		}
-		r.Players = append(r.Players, n)
-	}
-	s.membership[n] = id
-	if r.Seen == nil {
-		r.Seen = map[string]time.Time{}
-	}
-	r.Seen[n] = s.now()
-	r.Updated = s.now()
-	return s.snapshot(r, n)
-}
-func (s *Service) leave(r *Room, n string) {
-	delete(s.membership, n)
-	delete(r.Seen, n)
-	if contains(r.Watchers, n) {
-		r.Watchers = remove(r.Watchers, n)
-		delete(r.WatchTargets, n)
-		return
-	}
-	turnName := ""
-	if len(r.Players) > 0 {
-		turnName = r.Players[r.Turn%len(r.Players)]
-	}
-	r.Players = remove(r.Players, n)
-	delete(r.WatchTargets, n)
-	for watcher, target := range r.WatchTargets {
-		if target == n {
-			delete(r.WatchTargets, watcher)
-		}
-	}
-	if len(r.Players) > 0 {
-		r.Turn %= len(r.Players)
-		for i, p := range r.Players {
-			if p == turnName {
-				r.Turn = i
-				break
-			}
-		}
-	}
-	if len(r.Players) == 0 {
-		for _, w := range r.Watchers {
-			delete(s.membership, w)
-		}
-		delete(s.rooms, r.ID)
-		return
-	}
-	if r.Owner == n {
-		r.Owner = r.Players[0]
-	}
-	if r.Phase == "playing" {
-		switch r.Mode {
-		case "coop", "relay":
-			r.Phase = "ended"
-			r.Winner = "Abandoned"
-		case "duel":
-			r.Phase = "ended"
-			r.Winner = r.Players[0]
-		default:
-			delete(r.Boards, n)
-			delete(r.Stages, n)
-			active := false
-			for _, p := range r.Players {
-				if b := r.Boards[p]; b != nil && b.Phase == "playing" {
-					active = true
-					break
-				}
-			}
-			if !active {
-				r.Phase = "ended"
-				r.Winner = "No winner"
-			}
-		}
-		if r.Phase == "ended" {
-			r.Ended = s.now()
-		}
-	}
-	r.Updated = s.now()
-}
-func (s *Service) start(r *Room, n string) string {
-	if r.Mode == "duel" && len(r.Players) != 2 {
-		return fail("A duel needs exactly two players")
-	}
-	day := s.now().UTC().Format("2006-01-02")
-	seed, e := randomHex(8)
-	if e != nil {
-		return fail("Server error")
-	}
-	raw, _ := hex.DecodeString(seed)
-	r.Seed = binary.LittleEndian.Uint64(raw)
-	if r.Mode == "daily" {
-		a := s.data.Accounts[n]
-		if a.Daily == day {
-			return fail("Daily attempt already used")
-		}
-		mac := hmac.New(sha256.New, []byte(s.data.Secret))
-		mac.Write([]byte(day))
-		r.Seed = binary.LittleEndian.Uint64(mac.Sum(nil))
-		a.Daily = day
-		if s.commit(transaction{Accounts: map[string]Account{n: a}}) != nil {
-			return fail("Could not save daily attempt")
-		}
-		r.Day = day
-	}
-	if !resetRound(r) {
-		return fail("Create a new room")
-	}
-	r.Boards = map[string]*game.Board{}
-	r.Stages = map[string][]Stage{}
-	for _, p := range r.Players {
-		if (r.Mode == "coop" || r.Mode == "relay") && r.Boards[r.Players[0]] != nil {
-			r.Boards[p] = r.Boards[r.Players[0]]
-		} else {
-			r.Boards[p] = game.New(r.Difficulty, r.Seed)
-			r.Boards[p].Revision = r.RevisionBase
-		}
-	}
-	r.Updated = s.now()
-	r.Started = r.Updated.Add(3 * time.Second)
-	r.Phase = "playing"
-	return s.snapshot(r, n)
-}
-func (s *Service) move(r *Room, n string, rev, i int, kind string) string {
-	if r.Phase != "playing" || !contains(r.Players, n) {
-		return fail("Game is not playable")
-	}
-	if s.now().Before(r.Started) {
-		return fail("Wait for the countdown")
-	}
-	b := r.Boards[n]
-	if b == nil || b.Phase != "playing" {
-		return fail("Board unavailable")
-	}
-	// A stale revision is fine when nothing the move reads has changed, so
-	// players sharing a board are not bounced by each other's clicks.
-	if b.Revision != rev && !b.Unchanged(rev, i, kind) {
-		return s.snapshot(r, n) + "notice\tBoard changed; try again\n"
-	}
-	if r.Mode == "relay" && r.Players[r.Turn] != n {
-		return fail("Wait for your turn")
-	}
-	ms := s.now().Sub(r.Started).Milliseconds()
-	if e := b.Apply(game.Move{Cell: i, Kind: kind, Player: n, MS: ms}); e != nil {
-		return fail(e.Error())
-	}
-	if b.Revision >= r.RevisionBase {
-		r.RevisionBase = b.Revision + 1
-	}
-	r.Updated = s.now()
-	if len(b.Moves) >= game.MaxMoves && b.Phase == "playing" {
-		b.Phase = "lost"
-	}
-	if r.Mode == "relay" {
-		r.Turn = (r.Turn + 1) % len(r.Players)
-	}
-	if b.Phase == "won" {
-		if r.Mode == "survival" {
-			level := len(r.Stages[n])
-			d := min(2, r.Difficulty+level)
-			seed := stageSeed(r.Seed, level)
-			if !game.Verify(d, seed, b.Moves) {
-				return fail("Replay rejected")
-			}
-			r.Stages[n] = append(r.Stages[n], Stage{Difficulty: d, Seed: seed, Moves: append([]game.Move(nil), b.Moves...)})
-			if level < 2 {
-				next := game.New(min(2, r.Difficulty+level+1), stageSeed(r.Seed, level+1))
-				next.Revision = b.Revision + 1
-				if next.Revision >= r.RevisionBase {
-					r.RevisionBase = next.Revision + 1
-				}
-				r.Boards[n] = next
-				return s.snapshot(r, n) + "notice\tNext board\n"
-			}
-		}
-		r.Ended = s.now()
-		r.Phase = "ended"
-		r.Winner = n
-		if r.Mode == "coop" || r.Mode == "relay" {
-			r.Winner = "Team"
-		}
-		if r.Mode == "survival" || game.Verify(r.Difficulty, r.Seed, b.Moves) {
-			names := []string{n}
-			if r.Winner == "Team" {
-				names = r.Players
-			}
-			for _, p := range names {
-				score := Score{Generator: game.Generator, Name: p, Mode: r.Mode, Day: r.Day, Difficulty: r.Difficulty, MS: max(1, ms), Seed: r.Seed, Moves: append([]game.Move(nil), b.Moves...)}
-				if r.Mode == "survival" {
-					score.Moves = nil
-					score.Stages = append([]Stage(nil), r.Stages[p]...)
-				}
-				r.Scores = append(r.Scores, score)
-			}
-		}
-	} else {
-		if r.Mode == "duel" && b.Phase == "lost" {
-			r.Phase = "ended"
-			r.Ended = s.now()
-			for _, p := range r.Players {
-				if p != n {
-					r.Winner = p
-				}
-			}
-			return s.snapshot(r, n)
-		}
-		all := true
-		for _, p := range r.Players {
-			if b := r.Boards[p]; b != nil && b.Phase == "playing" {
-				all = false
-			}
-		}
-		if all {
-			r.Phase = "ended"
-			r.Winner = "No winner"
-			r.Ended = s.now()
-		}
-	}
-	s.persistScores(r)
-	return s.snapshot(r, n)
-}
-func (s *Service) persistScores(r *Room) {
-	if r.Saved || len(r.Scores) == 0 || s.now().Before(r.NextSave) {
-		return
-	}
-	accounts := map[string]Account{}
-	for _, v := range r.Scores {
-		if v.Mode == "daily" {
-			a := s.data.Accounts[v.Name]
-			if a.DailyComplete < v.Day {
-				a.DailyComplete = v.Day
-				accounts[v.Name] = a
-			}
-		}
-	}
-	if s.commit(transaction{Accounts: accounts, Scores: r.Scores, Day: s.now().UTC().Format("2006-01-02")}) != nil {
-		r.NextSave = s.now().Add(5 * time.Second)
-		return
-	}
-	r.Saved = true
-}
-func (s *Service) snapshot(r *Room, n string) string {
-	var out strings.Builder
-	out.Grow(1024)
-	role := "player"
-	if contains(r.Watchers, n) {
-		role = "watch"
-	}
-	if r.Owner == n {
-		role = "host"
-	}
-	turn := "-"
-	if r.Mode == "relay" && len(r.Players) > 0 {
-		turn = r.Players[r.Turn%len(r.Players)]
-	}
-	fmt.Fprintf(&out, "room\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n", r.ID, r.Mode, r.Phase, r.Difficulty, role, turn, r.Winner)
-	target, watching := viewTarget(r, n)
-	fmt.Fprintf(&out, "view\t%s\t%d\n", target, boolInt(watching))
-	fmt.Fprintf(&out, "privacy\t%d\n", boolInt(r.Private))
-	b := r.Boards[target]
-	if b != nil {
-		elapsed := s.now().Sub(r.Started).Milliseconds()
-		if r.Phase == "ended" {
-			elapsed = r.Ended.Sub(r.Started).Milliseconds()
-		}
-		if r.Phase == "playing" && s.now().Before(r.Started) {
-			fmt.Fprintf(&out, "countdown\t%d\n", (r.Started.Sub(s.now()).Milliseconds()+999)/1000)
-		} else {
-			out.WriteString("countdown\t0\n")
-		}
-		visible := b.Visible()
-		if r.Phase == "playing" && s.now().Before(r.Started) {
-			visible = strings.Repeat(".", len(b.Cells))
-		}
-		fmt.Fprintf(&out, "board\t%d\t%d\t%d\t%d\t%d\t%s\t%d\t%s\n", b.W, b.H, b.Mines, b.Flags, b.Revision, b.Phase, max(0, elapsed), visible)
-	}
-	for _, p := range r.Players {
-		progress := 0
-		phase := "ready"
-		if b := r.Boards[p]; b != nil {
-			progress = b.Opened * 100 / (len(b.Cells) - b.Mines)
-			phase = b.Phase
-			if r.Mode == "survival" {
-				level := len(r.Stages[p])
-				if level == 3 {
-					progress = 100
-				} else {
-					progress = (level*100 + progress) / 3
-				}
-				phase = fmt.Sprintf("%s %d/3", phase, min(3, level+1))
-			}
-		}
-		if r.Phase == "playing" && s.now().Before(r.Started) {
-			progress = 0
-			phase = "ready"
-		}
-		fmt.Fprintf(&out, "player\t%s\t%d%%\t%s\n", p, progress, phase)
-	}
-	for _, c := range r.Chat {
-		fmt.Fprintf(&out, "chat\t%s\n", c)
-	}
-	if len(r.Scores) > 0 && !r.Saved {
-		s.persistScores(r)
-		if !r.Saved {
-			out.WriteString("notice\tScore not saved\n")
-		}
-	}
-	return out.String() + s.dailyStatus(n)
-}
-func (s *Service) list() string {
-	var b strings.Builder
-	b.WriteString("rooms\n")
-	ids := make([]string, 0, len(s.rooms))
-	for id := range s.rooms {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	count := 0
-	for _, id := range ids {
-		r := s.rooms[id]
-		if r.Private || r.Phase == "ended" {
-			continue
-		}
-		fmt.Fprintf(&b, "listing\t%s\t%s\t%s\t%d\t%s\n", id, r.Mode, r.Owner, len(r.Players), r.Phase)
-		count++
-		if count >= 50 {
-			break
-		}
-	}
-	return b.String()
-}
-func (s *Service) scoresForDay(mode string, d int, n, day string) string {
-	best := map[string]Score{}
-	for _, v := range s.data.Scores {
-		if s.data.Accounts[v.Name].Disabled || v.Mode != mode || v.Difficulty != d || (mode == "daily" && (v.Day != day || v.Generator != game.Generator)) {
-			continue
-		}
-		if x, ok := best[v.Name]; !ok || x.MS > v.MS {
-			best[v.Name] = v
-		}
-	}
-	a := make([]Score, 0, len(best))
-	for _, v := range best {
-		a = append(a, v)
-	}
-	sort.Slice(a, func(i, j int) bool {
-		if a[i].MS == a[j].MS {
-			return a[i].Name < a[j].Name
-		}
-		return a[i].MS < a[j].MS
-	})
-	var b strings.Builder
-	fmt.Fprintf(&b, "scores\t%s\t%d\n", mode, d)
-	fmt.Fprintf(&b, "rankdate\t%s\t%s\n", day, s.now().UTC().Format("2006-01-02"))
-	if mode == "daily" {
-		if _, ok := best[n]; ok || s.data.Accounts[n].DailyComplete == day {
-			b.WriteString("notice\tDaily completed\n")
-		}
-	}
-	for i, v := range a {
-		if i < 50 {
-			fmt.Fprintf(&b, "score\t%d\t%s\t%d.%03ds\n", i+1, v.Name, v.MS/1000, v.MS%1000)
-		}
-		if v.Name == n {
-			fmt.Fprintf(&b, "personal\t%d\t%d.%03ds\n", i+1, v.MS/1000, v.MS%1000)
-		}
-	}
-	fmt.Fprintf(&b, "ranktotal\t%d\n", len(a))
-	return b.String()
-}
-
-func stageSeed(seed uint64, level int) uint64 { return seed ^ uint64(level)*0x9e3779b97f4a7c15 }
-func (s *Service) dailyStatus(n string) string {
-	day := s.now().UTC().Format("2006-01-02")
-	switch a := s.data.Accounts[n]; {
-	case a.DailyComplete == day:
-		return "daily\tcompleted\n"
-	case a.Daily == day:
-		return "daily\tused\n"
-	}
-	return "daily\tready\n"
 }

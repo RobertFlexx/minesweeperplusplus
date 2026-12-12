@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestEndpoint(t *testing.T) {
@@ -33,6 +34,12 @@ func TestEndpoint(t *testing.T) {
 		t.Fatal("empty address accepted")
 	}
 }
+func TestTimeouts(t *testing.T) {
+	if Timeout("wait\t3") <= 30*time.Second || Timeout("move\tX\t1\t2\topen") > 15*time.Second {
+		t.Fatal("wait requests need longer than actions")
+	}
+}
+
 func TestNoRedirect(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/other", 307) }))
 	defer s.Close()

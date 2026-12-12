@@ -2,12 +2,15 @@ package main
 
 import (
 	"crypto/tls"
+	"io"
 	"minesweeperplusplus/online/internal/service"
 	"minesweeperplusplus/online/internal/transport"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRequestBoundaries(t *testing.T) {
@@ -89,5 +92,54 @@ func TestClientAddr(t *testing.T) {
 		if got := clientAddr(r); got != c.want {
 			t.Errorf("case %d: %q != %q", i, got, c.want)
 		}
+	}
+}
+
+func TestHeldWaitOutlivesServerTimeouts(t *testing.T) {
+	s, err := service.New(filepath.Join(t.TempDir(), "db.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetWaitHold(1500 * time.Millisecond)
+	// sign-up hashing is slow, so set up with normal timeouts, then hold the
+	// wait on a server whose timeouts are far below the hold
+	setup := httptest.NewServer(handler(s))
+	defer setup.Close()
+	strict := httptest.NewUnstartedServer(handler(s))
+	strict.Config.ReadTimeout = 300 * time.Millisecond
+	strict.Config.WriteTimeout = 300 * time.Millisecond
+	strict.Start()
+	defer strict.Close()
+	url := setup.URL
+	post := func(token, body string) string {
+		req, _ := http.NewRequest("POST", url+"/v1/command", strings.NewReader(body))
+		req.Header.Set("Content-Type", "text/plain")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		if res.StatusCode != 200 {
+			t.Fatal(res.StatusCode, string(b))
+		}
+		return string(b)
+	}
+	token := strings.Split(post("", "register\twait_user\tcorrect-horse-battery"), "\t")[1]
+	created := post(token, "create\trace\t0\t0")
+	version := ""
+	for _, l := range strings.Split(created, "\n") {
+		if v, ok := strings.CutPrefix(l, "version\t"); ok {
+			version = v
+		}
+	}
+	url = strict.URL
+	start := time.Now()
+	out := post(token, "wait\t"+version)
+	if !strings.Contains(out, "room\t") || time.Since(start) < 1400*time.Millisecond {
+		t.Fatalf("held wait ended early after %v: %q", time.Since(start), out)
 	}
 }

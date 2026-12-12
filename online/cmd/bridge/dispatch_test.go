@@ -166,8 +166,7 @@ func TestRememberedSession(t *testing.T) {
 	if got := restore(); got != server.URL+"\tplayer_one\t0\t0" {
 		t.Fatal("keep choice not remembered:", got)
 	}
-	// Signing out of a restored session forgets it even if the game never set
-	// a remember mode in this run.
+	// signing out of a restored session forgets it, whatever the remember mode
 	ms_remember(rememberSession)
 	if !connect(server.URL) || !submit("login\tplayer_one\tsecret-password") {
 		t.Fatal("login not sent")
@@ -201,6 +200,9 @@ func TestReadsYieldToActions(t *testing.T) {
 	defer ms_reset()
 	if !connect(server.URL) || !submit("rooms") {
 		t.Fatal("refresh not sent")
+	}
+	if !submit("wait\t7") {
+		t.Fatal("a wait could not replace a refresh")
 	}
 	if !submit("join\tABCD1234") || waitResult(t) != "ok\tjoin\tABCD1234\n" {
 		t.Fatal("action blocked behind a refresh")

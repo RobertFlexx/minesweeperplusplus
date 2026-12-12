@@ -33,14 +33,14 @@ roundtrip :: proc(t: ^testing.T) {
 @(test)
 last_board :: proc(t: ^testing.T) {
 	p := defaults(); p.last_mode = MODE_COUNT - 1; p.last_difficulty = 3
-	p.custom_w = 40; p.custom_h = 24; p.custom_mines = 951; p.auto_pause = false
+	p.custom_w = 40; p.custom_h = 24; p.custom_mines = 951; p.auto_pause = false; p.sound = true
 	b := encode(&p); q := defaults()
 	testing.expect(t, decode(&q, b[:]))
 	testing.expect(
 		t,
 		q.last_mode == MODE_COUNT - 1 && q.last_difficulty == 3 && !q.auto_pause && q.scale == 2,
 	)
-	testing.expect(t, q.custom_w == 40 && q.custom_h == 24 && q.custom_mines == 951)
+	testing.expect(t, q.custom_w == 40 && q.custom_h == 24 && q.custom_mines == 951 && q.sound)
 	// Unknown mode numbers from a newer version fall back to the default.
 	flags := get(b[:], 16) | (15 << 5)
 	put(b[:], 16, flags); put(b[:], SAVE_SIZE - 4, checksum(b[:SAVE_SIZE - 4]))

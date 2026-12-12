@@ -8,15 +8,13 @@ import (
 	"path/filepath"
 )
 
-// The client remembers the last server and player name, and with "keep me
-// signed in" also the session token. The token stays inside the bridge: the
-// game only ever learns the server and name.
+// Saved sign-in details. The token never leaves the bridge.
 type remembered struct {
 	Server, Name, Token string
 	Keep                bool
 }
 
-// configDir is replaced in tests so they never touch the player's files.
+// replaced in tests
 var configDir = os.UserConfigDir
 
 func rememberPath() (string, error) {
@@ -77,8 +75,7 @@ func saveRemembered(r remembered) error {
 	return os.Rename(f.Name(), path)
 }
 
-// forgetToken drops a remembered token once it stops working or the player
-// signs out, keeping the server and name for the sign-in form.
+// forgetToken clears a saved token but keeps the server and name.
 func forgetToken(token string) {
 	r, ok := loadRemembered()
 	if !ok || r.Token == "" || r.Token != token {

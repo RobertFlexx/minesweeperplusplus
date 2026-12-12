@@ -56,8 +56,7 @@ fit_text :: proc(s: string, width: int, size: int = 10) -> string {
 	if text_width(s, size) <= width { return s }
 	dots := text_width("...", size)
 	if dots > width { return "" }
-	// Width grows with length, so binary search for the longest prefix that
-	// fits beside the dots. Labels are redrawn every frame.
+	// binary search: labels are measured every frame
 	lo, hi := 0, len(s)
 	for hi - lo > 1 {
 		mid := (lo + hi) / 2

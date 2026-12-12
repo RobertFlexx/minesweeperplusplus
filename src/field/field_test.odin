@@ -167,3 +167,23 @@ extra_modes :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, has_clue)
 }
+
+@(test)
+three_bv :: proc(t: ^testing.T) {
+	g: Game
+	reset(&g, 9, 9, 2, .Classic, .Beginner, 1, true)
+	set :: proc(g: ^Game, mines: []int) {
+		for i in 0 ..< g.w * g.h { g.cells[i] = {} }
+		for m in mines { g.cells[m].mine = true }
+		for i in 0 ..< g.w * g.h {
+			ns := neighbors(g, i)
+			for j in 0 ..< ns.n { if g.cells[ns.ids[j]].mine { g.cells[i].count += 1 } }
+		}
+	}
+	// one mine in a corner: a single opening clears everything
+	set(&g, {0})
+	testing.expect(t, bbbv(&g) == 1)
+	// the cell between two corner-row mines touches no opening
+	set(&g, {0, 2})
+	testing.expect(t, bbbv(&g) == 2)
+}

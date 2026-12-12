@@ -27,6 +27,8 @@ type transaction struct {
 	Accounts map[string]Account `json:",omitempty"`
 	Scores   []Score            `json:",omitempty"`
 	Day      string             `json:",omitempty"`
+	Players  map[string]Player  `json:",omitempty"`
+	Matches  []Match            `json:",omitempty"`
 }
 
 type envelope struct {
@@ -103,8 +105,7 @@ func recoverDatabase(path string) (disk, error) {
 			return d, errors.New("checkpoint missing")
 		}
 	}
-	// Entries the checkpoint already covers may remain after a crash during
-	// cleanup; only the ones still to replay count toward the limit.
+	// only entries still to replay count toward the limit
 	pending := files[:0]
 	for _, name := range files {
 		if seq, _ := strconv.ParseUint(name[:20], 10, 64); seq > d.Sequence {
@@ -137,6 +138,19 @@ func applyTransaction(d *disk, tx transaction) {
 	}
 	if len(tx.Scores) > 0 {
 		d.Scores = mergeScores(d.Scores, tx.Scores, tx.Day)
+	}
+	if len(tx.Players) > 0 && d.Players == nil {
+		d.Players = map[string]Player{}
+	}
+	for name, p := range tx.Players {
+		d.Players[name] = p
+	}
+	if len(tx.Matches) > 0 {
+		// keep the newest; reslicing leaves a running checkpoint's view intact
+		d.Matches = append(d.Matches, tx.Matches...)
+		if over := len(d.Matches) - maxMatches; over > 0 {
+			d.Matches = d.Matches[over:]
+		}
 	}
 	d.Sequence = tx.Sequence
 }
@@ -171,8 +185,7 @@ func (s *Service) commit(tx transaction) error {
 		return err
 	}
 	if s.data.Sequence-s.checkpointSeq >= maxPending {
-		// Normally Maintain checkpoints long before this. Never block on a
-		// running checkpoint while holding the service lock.
+		// never block on a running checkpoint while holding s.mu
 		if !s.ckpt.TryLock() {
 			return fail(errors.New("journal full while a checkpoint is running"))
 		}
@@ -224,8 +237,7 @@ func (s *Service) commit(tx transaction) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fail(err)
 	} else if err = atomicWrite(dest, b); err != nil {
-		// The rename may have landed before a later step failed. This
-		// transaction was reported as failed, so clear the slot for the next.
+		// the rename may have landed; free the slot for the retry
 		_ = os.Remove(dest)
 		s.journalReady = false
 		return fail(err)
@@ -253,16 +265,14 @@ func (s *Service) checkpoint() error {
 	return nil
 }
 
-// checkpointConcurrently writes a checkpoint without holding s.mu during disk
-// I/O, so a large database does not stall every request. Account and score
-// values are never modified in place, so shallow copies stay consistent while
-// requests continue; journal entries after the snapshot are left for replay.
+// checkpointConcurrently writes a checkpoint without holding s.mu during I/O.
+// Records are never edited in place, so shallow copies are safe.
 func (s *Service) checkpointConcurrently() error {
 	s.ckpt.Lock()
 	defer s.ckpt.Unlock()
 	s.mu.Lock()
 	path := s.path
-	snap := disk{Sequence: s.data.Sequence, Secret: s.data.Secret, Accounts: maps.Clone(s.data.Accounts), Scores: slices.Clone(s.data.Scores)}
+	snap := disk{Sequence: s.data.Sequence, Secret: s.data.Secret, Accounts: maps.Clone(s.data.Accounts), Scores: slices.Clone(s.data.Scores), Players: maps.Clone(s.data.Players), Matches: slices.Clone(s.data.Matches)}
 	s.mu.Unlock()
 	if err := writeCheckpoint(path, snap); err != nil {
 		return err

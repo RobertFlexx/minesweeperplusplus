@@ -14,8 +14,7 @@ import (
 	"unsafe"
 )
 
-// Remember modes set by ms_remember. Until the game calls it the bridge
-// writes nothing to disk, which keeps tests and other embedders file-free.
+// ms_remember modes; nothing is written to disk until the game picks one.
 const (
 	rememberOff     = -1
 	rememberAddress = 0 // server and player name
@@ -64,8 +63,7 @@ func ms_connect(p *C.char, n C.int) C.int {
 	return 0
 }
 
-// connect points the bridge at a server. Every failure leaves an error to
-// poll, because the game waits for one after a failed connect.
+// connect leaves an error to poll on failure; the game waits for one.
 func connect(raw string) bool {
 	url, e := transport.Endpoint(raw)
 	if len(raw) > maxAddress {
@@ -115,9 +113,7 @@ func ms_restore(p *C.char, capacity C.int) C.int {
 	return C.int(n)
 }
 
-// restore returns "server\tname\tsigned\tkeep" for the sign-in form. When a
-// token is remembered (signed is 1) the bridge is connected and ready to use
-// it; keep is the player's last "keep me signed in" choice.
+// restore returns "server\tname\tsigned\tkeep" and connects with a saved token.
 func restore() string {
 	r, ok := loadRemembered()
 	if !ok {
@@ -161,8 +157,7 @@ func submit(cmd string) bool {
 		return false
 	}
 	if bridge.busy || bridge.result != "" {
-		// Reads only refresh the view and may be dropped for whatever the
-		// player does next; the game never sends a second read while one waits.
+		// A pending read may be dropped for whatever comes next.
 		if bridge.command != "read" {
 			return false
 		}
@@ -174,12 +169,12 @@ func submit(cmd string) bool {
 	}
 	// Only a marker is kept, never credentials or chat text.
 	bridge.command = "action"
-	if cmd == "state" || cmd == "rooms" {
+	if cmd == "state" || cmd == "rooms" || strings.HasPrefix(cmd, "wait\t") {
 		bridge.command = "read"
 	}
 	bridge.busy = true
 	g, url, token := bridge.generation, bridge.url, bridge.token
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), transport.Timeout(cmd))
 	bridge.cancel = cancel
 	go func() {
 		defer cancel()
@@ -216,8 +211,7 @@ func submit(cmd string) bool {
 		}
 		signedOut := (cmd == "logout" || strings.HasPrefix(cmd, "change_password\t")) && strings.HasPrefix(out, "ok\t")
 		if signedOut || out == "error\tSign in first\n" {
-			// Also covers sessions restored before the game set a remember
-			// mode. It only rewrites a file that holds this exact token.
+			// only touches a file holding this token
 			forgetToken(bridge.token)
 			bridge.token = ""
 		}

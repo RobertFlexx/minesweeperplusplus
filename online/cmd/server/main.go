@@ -40,22 +40,18 @@ func clientAddr(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+// Held waits get their own pool: every online player keeps one open.
+const maxWaits = 2048
+
 func handler(s *service.Service) http.Handler {
 	m := http.NewServeMux()
 	slots := make(chan struct{}, 64)
-	m.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "Method not allowed", 405)
-			return
-		}
+	waits := make(chan struct{}, maxWaits)
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.WriteString(w, "ok\n")
 	})
-	m.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "Method not allowed", 405)
-			return
-		}
+	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !s.Ready() {
 			http.Error(w, "Storage unavailable", 503)
@@ -63,11 +59,7 @@ func handler(s *service.Service) http.Handler {
 		}
 		_, _ = io.WriteString(w, "ok\n")
 	})
-	m.HandleFunc("/v1/command", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" {
-			http.Error(w, "Method not allowed", 405)
-			return
-		}
+	m.HandleFunc("POST /v1/command", func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil {
 			host, _, _ := net.SplitHostPort(r.RemoteAddr)
 			if !transport.Loopback(host) {
@@ -100,33 +92,48 @@ func handler(s *service.Service) http.Handler {
 				return
 			}
 		}
-		// Read the body before taking a slot so a slow upload cannot hold one.
+		// read first so a slow upload cannot hold a slot
 		r.Body = http.MaxBytesReader(w, r.Body, transport.MaxMessage)
 		b, e := io.ReadAll(r.Body)
 		if e != nil {
 			http.Error(w, "Bad request", 400)
 			return
 		}
+		pool := slots
+		if strings.HasPrefix(string(b), "wait\t") {
+			pool = waits
+			// the server's timeouts would cut a held request short
+			rc := http.NewResponseController(w)
+			deadline := time.Now().Add(s.WaitHold() + 15*time.Second)
+			_ = rc.SetReadDeadline(time.Time{})
+			_ = rc.SetWriteDeadline(deadline)
+		}
 		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
+		case pool <- struct{}{}:
+			defer func() { <-pool }()
 		default:
 			http.Error(w, "Server busy", 503)
+			return
+		}
+		out := s.CommandContext(r.Context(), token, clientAddr(r), string(b))
+		if r.Context().Err() != nil {
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = io.WriteString(w, s.Command(token, clientAddr(r), string(b)))
+		_, _ = io.WriteString(w, out)
 	})
 	return m
 }
+
 func main() {
 	addr := flag.String("listen", "127.0.0.1:8848", "listen address")
 	path := flag.String("data", "data/accounts.json", "database file")
 	cert := flag.String("cert", "", "TLS certificate")
 	key := flag.String("key", "", "TLS private key")
 	registration := flag.Bool("registration", true, "allow new accounts")
+	maxConns := flag.Int("max-conns", 2048, "most open connections; each online player keeps one")
 	backup := flag.String("backup", "", "write a standalone backup and exit")
 	check := flag.Bool("check-data", false, "recover and check the database, then exit")
 	admin := flag.String("admin", "", "disable, enable or reset-password")
@@ -208,7 +215,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	ln = limitListener(ln, 256)
+	ln = limitListener(ln, max(64, *maxConns))
 	defer ln.Close()
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)

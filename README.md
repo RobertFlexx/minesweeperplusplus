@@ -28,13 +28,17 @@ To install by hand instead, pick the download for your computer from [GitHub Rel
 
 Extract the download. On Windows, open `minesweeper.exe`. On macOS or Linux, open a terminal in the extracted folder and run `./minesweeper`.
 
-Left-click to reveal, right-click to flag. Press F2 for a new game or F4 for daily puzzles. The game reopens the mode and board size you played last.
+Left-click to reveal, right-click to flag. Press F2 for a new game or F4 for daily puzzles. The game reopens the mode and board size you played last. After a win the status bar shows the board's 3BV and your 3BV per second. Turn on **Options > Sound effects** for sounds.
 
 ## Online play
 
 Open `minesweeper-online.exe` on Windows or run `./minesweeper-online` on macOS or Linux. Keep `msnet.dll` beside the Windows executable. Press F6 and sign in or create an account. **Server** starts out as the main server, `https://minesweeper.robertflexx.dev`. With **Keep me signed in on this computer** checked, F6 signs you straight back in next time, even after a restart. The server and your name are remembered either way.
 
-The main server has multiplayer rooms and leaderboards. In a room's lobby the host can change the mode and difficulty, make the room private, and copy its code. After a game, the host can start a rematch or return everyone to the lobby to pick something else. After a loss, select a player to watch. Double-click a public room to join it, and the room list refreshes on its own. Closing the game while in a room leaves it, so other players are not kept waiting. Rankings use verified online games; offline scores stay local. To play on a different server, enter its address in **Server**. [Run your own server](online/README.md)
+The main server has multiplayer rooms and leaderboards. In a room's lobby the host can change the mode and difficulty, make the room public or private, choose **Rated** or **Casual**, and copy its code. After a game, the host can start a rematch or return everyone to the lobby to pick something else. After a loss, select a player to watch. Double-click a public room to join it, and the room list refreshes on its own. Closing the game while in a room leaves it, so other players are not kept waiting. Rankings use verified online games; offline scores stay local. To play on a different server, enter its address in **Server**. [Run your own server](online/README.md)
+
+Every player has a profile with a picture, an Elo rating, win and loss records, and their recent ranked and casual matches. Open yours with **My profile**; right-click a player in a room, or click one on a leaderboard, to see theirs. Use **Edit avatar** to draw a 32x32 picture or import one of your own: paste the path of an image file, or drop the file on the window. Rated race, duel and survival games change Elo; leaving a rated game counts as a loss. Quick match puts you in rated rooms for those modes.
+
+Moves show on the board the moment you click, and updates from other players arrive as they happen.
 
 ## Build it yourself
 

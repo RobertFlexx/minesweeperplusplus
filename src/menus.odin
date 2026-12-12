@@ -33,7 +33,7 @@ MODE_ITEMS := [profile.MODE_COUNT]string {
 	"No Flags",
 	"Old School",
 }
-OPTION_ITEMS := [8]string {
+OPTION_ITEMS := [9]string {
 	"Question marks",
 	"1x original size",
 	"2x pixel scale",
@@ -42,6 +42,7 @@ OPTION_ITEMS := [8]string {
 	"Single-click chord",
 	"Pause on focus loss",
 	"Undo (Practice)|U",
+	"Sound effects",
 }
 HELP_ITEMS := [3]string{"How to play", "Mode guide", "About Minesweeper++"}
 menu_items :: proc(m: Menu) -> []string {
@@ -76,7 +77,8 @@ menu_checked :: proc(m: Menu, i: int) -> bool {
 			(i == 0 && questions) ||
 			(i >= 1 && i <= 3 && i == preferred_scale) ||
 			(i == 5 && player.quick_chord) ||
-			(i == 6 && player.auto_pause) \
+			(i == 6 && player.auto_pause) ||
+			(i == 8 && player.sound) \
 		)
 	case .None, .Help:
 		return false
@@ -128,6 +130,9 @@ menu_action :: proc(m: Menu, i: int) {
 			player.auto_pause = !player.auto_pause; save()
 		case 7:
 			undo()
+		case 8:
+			player.sound = !player.sound; sound_init(); save()
+			if player.sound && !sounds_ready { say("No audio device found.") }
 		}
 	case .Help:
 		if i == 0 { dialog = .Rules; guide = false }

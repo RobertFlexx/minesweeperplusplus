@@ -6,9 +6,7 @@ import (
 	"time"
 )
 
-// Sessions survive restarts so players stay signed in. Each account stores
-// the SHA-256 of up to maxDeviceSessions bearer tokens; raw tokens never
-// reach the disk, so a leaked database or backup cannot sign anyone in.
+// Sessions are stored as SHA-256 hashes of their tokens, a few per account.
 const sessionTTL = 30 * 24 * time.Hour
 const sessionRenew = 15 * 24 * time.Hour
 const maxDeviceSessions = 3
@@ -43,10 +41,8 @@ func (s *Service) loadSessions() {
 	}
 }
 
-// newSession adds a fresh session to a, dropping expired ones and the oldest
-// beyond the device limit, and returns its token. The caller commits a and
-// then calls syncSessions. Sessions slices are always replaced, never edited
-// in place, because checkpoints read them without the service lock.
+// newSession adds a session to a and returns its token; the caller commits a.
+// Sessions slices are replaced, not edited, as checkpoints read them unlocked.
 func (s *Service) newSession(a *Account) (string, error) {
 	token, err := randomHex(32)
 	if err != nil {
@@ -89,8 +85,7 @@ func (s *Service) dropSessions(name string) {
 	}
 }
 
-// renew extends a session past half its life so regular players are never
-// signed out. A failed write keeps the old expiry and waits before retrying.
+// renew extends sessions past half their life, retrying a minute after a failed write.
 func (s *Service) renew(key string, ss session) {
 	now := s.now()
 	if ss.Expiry.Sub(now) >= sessionRenew || now.Before(s.renewRetry) {
@@ -110,7 +105,7 @@ func (s *Service) renew(key string, ss session) {
 		}
 	}
 	if !found {
-		// Issued while storage was failing; it lasts until its first expiry.
+		// issued while storage was failing
 		return
 	}
 	a.Sessions = sessions
@@ -121,8 +116,7 @@ func (s *Service) renew(key string, ss session) {
 	s.sessions[key] = session{ss.Name, exp}
 }
 
-// closeSession signs one device out. The stored hash is removed before the
-// in-memory session so a failed write cannot revive the token after a restart.
+// closeSession removes the stored hash first, so a failed write cannot revive the token.
 func (s *Service) closeSession(key, name string) error {
 	a, ok := s.data.Accounts[name]
 	if ok {

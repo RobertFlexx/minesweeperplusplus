@@ -2,6 +2,7 @@ package minesweeper
 
 import rl "vendor:raylib"
 import "profile"
+import "field"
 
 load_path :: proc(path: cstring) -> bool {
 	if !rl.FileExists(path) { return false }
@@ -34,6 +35,7 @@ unlock :: proc(bit: int) { player.achievements |= u32(1) << u32(bit) }
 finish :: proc() {
 	if recorded || (board.phase != .Won && board.phase != .Lost) { return }
 	recorded = true
+	last_bbbv = field.bbbv(&board) if board.phase == .Won else 0
 	if board.assisted || secret_pixel || mode == .Practice { return }
 	ms := u32(clamp(board.elapsed * 1000, 1, 4294967295))
 	// count retries until the first clear
