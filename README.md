@@ -40,6 +40,8 @@ Every player has a profile with a picture, an Elo rating, win and loss records, 
 
 Moves show on the board the moment you click, and updates from other players arrive as they happen.
 
+> **DISCLAIMER**: between server updates, the server MAY not always be ***updated***.
+
 ## Build it yourself
 
 Download or clone the source and install Odin. Install the tools for your system, then run `make run` from the project folder. For online play, also install Go 1.23 or newer and run `make run-online`. [Odin version used for releases](https://github.com/odin-lang/Odin/releases/tag/dev-2026-12)
