@@ -96,6 +96,78 @@ func TestWaitPushesChanges(t *testing.T) {
 	}
 }
 
+func TestWaitAfterCountdown(t *testing.T) {
+	s := testService(t)
+	start := command(t, s, "alice", "create\tranked\t0\t1")
+	v := versionOf(t, start)
+	r := roomFor(s, "alice")
+	// No requests are in flight when the countdown expires.
+	s.now = func() time.Time { return r.Started }
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	out := s.CommandContext(ctx, "alice", "ip", "wait\t"+v)
+	if !strings.Contains(out, "countdown\t0\n") || versionOf(t, out) == v {
+		t.Fatalf("countdown hid the playable board: %q", out)
+	}
+	if versionOf(t, command(t, s, "alice", "state")) != versionOf(t, out) {
+		t.Fatal("countdown changed the room version twice")
+	}
+}
+
+func TestWaitReusesOnlyAnUnchangedVisibleBoard(t *testing.T) {
+	s := testService(t)
+	command(t, s, "alice", "create\trace\t2\t0")
+	r := roomFor(s, "alice")
+	command(t, s, "bobby", "join\t"+r.ID)
+	command(t, s, "carol", "watch\t"+r.ID)
+	start := command(t, s, "alice", "start")
+	if strings.Contains(start, "boardid\t") {
+		t.Fatal("a hidden board was marked reusable")
+	}
+	r.Started = s.now().Add(-time.Second)
+	out := command(t, s, "alice", "state")
+	id := lineValue(t, out, "boardid")
+	wait := "wait\t" + versionOf(t, out)
+	flagMine := func(name string) {
+		b := r.Boards[name]
+		for i, c := range b.Cells {
+			if c.Mine {
+				command(t, s, name, fmt.Sprintf("move\t%s\t%d\t%d\tflag", r.ID, b.Revision, i))
+				return
+			}
+		}
+		t.Fatal("board has no mines")
+	}
+	flagMine("bobby")
+	full := command(t, s, "alice", wait)
+	short := command(t, s, "alice", wait+"\t"+id)
+	t.Logf("Expert race: %d bytes full, %d bytes with an unchanged board", len(full), len(short))
+	if !strings.Contains(full, "board\t") || strings.Contains(short, "board\t") ||
+		!strings.Contains(short, "elapsed\t1000\n") || !strings.Contains(short, "player\tbobby\t") ||
+		len(short) >= len(full)-len(r.Boards["alice"].Cells) {
+		t.Fatal("wrong wait response", short)
+	}
+	// Changing the watched player must send that player's board, even
+	// when both boards have the same revision.
+	command(t, s, "carol", "watch_player\tbobby")
+	flagMine("alice")
+	updated := command(t, s, "alice", wait+"\t"+id)
+	if !strings.Contains(updated, "board\t") || lineValue(t, updated, "boardid") == id {
+		t.Fatal("changed board omitted", updated)
+	}
+	other := command(t, s, "carol", wait+"\t"+lineValue(t, updated, "boardid"))
+	if !strings.Contains(other, "board\t") || !strings.Contains(other, "view\tbobby\t1") {
+		t.Fatal("wrong spectator board", other)
+	}
+	playSafe(t, s, r, "alice")
+	command(t, s, "alice", "rematch")
+	r.Started = s.now().Add(-time.Second)
+	next := command(t, s, "alice", wait+"\t"+lineValue(t, updated, "boardid"))
+	if !strings.Contains(next, "board\t") || lineValue(t, next, "boardid") == lineValue(t, updated, "boardid") {
+		t.Fatal("rematch reused a previous board", next)
+	}
+}
+
 func TestKickAndBan(t *testing.T) {
 	s := testService(t)
 	command(t, s, "alice", "create\trace\t0\t0")
@@ -274,7 +346,9 @@ func TestQuickMatchIsRated(t *testing.T) {
 	if roomFor(s, "bobby") != r {
 		t.Fatal("quick match missed the rated room")
 	}
-	command(t, s, "alice", "settings\tcoop\t0")
+	if out := command(t, s, "alice", "settings\tcoop\t0"); r.Rated || !strings.Contains(out, "rated\t0\n") {
+		t.Fatal("team game kept the rated setting", out)
+	}
 	if !strings.HasPrefix(s.Command("alice", "ip", "rated\t1"), "error\t") {
 		t.Fatal("co-op made rated")
 	}
@@ -349,6 +423,13 @@ func TestMatchRetention(t *testing.T) {
 	}
 	if len(d.Matches) != maxMatches || d.Matches[0].Time != 5 {
 		t.Fatal(len(d.Matches), d.Matches[0].Time)
+	}
+	s := testService(t)
+	s.data.Matches = d.Matches
+	last := (maxMatches - 1) / matchPage
+	out := command(t, s, "bobby", fmt.Sprintf("profile\talice\tcasual\t%d", last))
+	if strings.Count(out, "match\t") != maxMatches-last*matchPage {
+		t.Fatal("last page of retained history is missing", out)
 	}
 }
 

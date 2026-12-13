@@ -72,7 +72,7 @@ func (s *Service) profile(p []string) string {
 	}
 	if len(p) == 4 {
 		v, err := strconv.Atoi(p[3])
-		if err != nil || v < 0 || v > 1000 {
+		if err != nil || v < 0 || v > (maxMatches-1)/matchPage {
 			return fail("Bad page")
 		}
 		page = v

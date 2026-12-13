@@ -49,8 +49,9 @@ type Room struct {
 	Match  *Match
 	Banned map[string]bool
 	// Version counts changes; waiting requests sleep on changed.
-	Version uint64
-	changed chan struct{}
+	Version   uint64
+	changed   chan struct{}
+	countdown bool
 }
 
 // touch bumps Version and wakes waiting requests.
@@ -59,6 +60,15 @@ func (r *Room) touch() {
 	if r.changed != nil {
 		close(r.changed)
 		r.changed = nil
+	}
+}
+
+// Revealing the starting board is a change even if nobody has moved. Advance
+// the version once, whether a wait spans the deadline or arrives just after it.
+func (r *Room) updateCountdown(now time.Time) {
+	if r.countdown && r.Phase == "playing" && !now.Before(r.Started) {
+		r.countdown = false
+		r.touch()
 	}
 }
 
@@ -244,6 +254,7 @@ func (s *Service) start(r *Room, n string) string {
 	}
 	r.Updated = s.now()
 	r.Started = r.Updated.Add(3 * time.Second)
+	r.countdown = true
 	r.Phase = "playing"
 	return s.snapshot(r, n)
 }
@@ -408,6 +419,10 @@ func (s *Service) apply(r *Room, n string, b *game.Board, i int, kind string) (s
 }
 
 func (s *Service) snapshot(r *Room, n string) string {
+	return s.snapshotSince(r, n, "")
+}
+
+func (s *Service) snapshotSince(r *Room, n, knownBoard string) string {
 	var out strings.Builder
 	out.Grow(1024)
 	role := "player"
@@ -421,7 +436,9 @@ func (s *Service) snapshot(r *Room, n string) string {
 	if r.Mode == "relay" && len(r.Players) > 0 {
 		turn = r.Players[r.Turn%len(r.Players)]
 	}
-	countdown := r.Phase == "playing" && s.now().Before(r.Started)
+	now := s.now()
+	r.updateCountdown(now)
+	countdown := r.Phase == "playing" && r.countdown
 	fmt.Fprintf(&out, "room\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n", r.ID, r.Mode, r.Phase, r.Difficulty, role, turn, r.Winner)
 	fmt.Fprintf(&out, "version\t%d\n", r.Version)
 	target, watching := viewTarget(r, n)
@@ -430,21 +447,36 @@ func (s *Service) snapshot(r *Room, n string) string {
 	fmt.Fprintf(&out, "rated\t%d\n", boolInt(r.Rated))
 	b := r.Boards[target]
 	if b != nil {
-		elapsed := s.now().Sub(r.Started).Milliseconds()
+		elapsed := now.Sub(r.Started).Milliseconds()
 		if r.Phase == "ended" {
 			elapsed = r.Ended.Sub(r.Started).Milliseconds()
 		}
+		// A revision is unique within one player's boards in this room,
+		// including rematches and survival stages. Never reuse a hidden grid.
+		boardID := ""
+		if r.Phase == "playing" && !countdown && r.Mode != "ranked" && r.Mode != "daily" {
+			boardID = r.ID + ":" + target + ":" + strconv.Itoa(b.Revision)
+		}
 		if countdown {
-			left := r.Started.Sub(s.now()).Milliseconds()
+			left := (r.Started.Sub(now) + time.Millisecond - 1).Milliseconds()
 			fmt.Fprintf(&out, "countdown\t%d\nstartin\t%d\n", (left+999)/1000, left)
 		} else {
 			out.WriteString("countdown\t0\n")
 		}
-		visible := b.Visible()
-		if countdown {
-			visible = strings.Repeat(".", len(b.Cells))
+		if boardID != "" && boardID == knownBoard {
+			fmt.Fprintf(&out, "elapsed\t%d\n", elapsed)
+		} else {
+			var visible string
+			if countdown {
+				visible = strings.Repeat(".", len(b.Cells))
+			} else {
+				visible = b.Visible()
+			}
+			fmt.Fprintf(&out, "board\t%d\t%d\t%d\t%d\t%d\t%s\t%d\t%s\n", b.W, b.H, b.Mines, b.Flags, b.Revision, b.Phase, max(0, elapsed), visible)
+			if boardID != "" {
+				fmt.Fprintf(&out, "boardid\t%s\n", boardID)
+			}
 		}
-		fmt.Fprintf(&out, "board\t%d\t%d\t%d\t%d\t%d\t%s\t%d\t%s\n", b.W, b.H, b.Mines, b.Flags, b.Revision, b.Phase, max(0, elapsed), visible)
 	}
 	for _, p := range r.Players {
 		progress := 0
@@ -477,7 +509,8 @@ func (s *Service) snapshot(r *Room, n string) string {
 			out.WriteString("notice\tResult not saved yet; retrying\n")
 		}
 	}
-	return out.String() + s.dailyStatus(n)
+	out.WriteString(s.dailyStatus(n))
+	return out.String()
 }
 func (s *Service) list() string {
 	var b strings.Builder

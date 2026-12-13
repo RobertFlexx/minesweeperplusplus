@@ -38,6 +38,7 @@ check:
 	$(ODIN) check src
 
 test:
+	$(ODIN) test src
 	$(ODIN) test src/field
 	$(ODIN) test src/profile
 	$(ODIN) test src/edit

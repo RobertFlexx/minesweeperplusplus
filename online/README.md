@@ -38,7 +38,7 @@ A reset prints a new password. Verify who owns the account and send them the pas
 
 Use `/healthz` to check whether the server responds and `/readyz` to check whether storage is available.
 
-Clients wait for room updates with a request the server holds open for up to 20 seconds, so each player in a room keeps one connection open. The server accepts up to 2048 connections by default; raise it with `-max-conns` for a busier server.
+Clients wait for room updates with a request the server holds open for up to 20 seconds. When the visible board is unchanged, the server can send the timer and room updates without repeating the grid. During solo play, each move refreshes the board and an idle client checks in every 15 seconds. The server accepts up to 2048 connections by default. Raise the limit with `-max-conns` for a busier server.
 
 Restarting the server closes active rooms. Players stay signed in: a session lasts 30 days, renews while the player keeps using it, and works on up to three devices per account. The database stores only a SHA-256 hash of each session token. Changing a password signs every device out. An interrupted ranked daily still counts as an attempt.
 

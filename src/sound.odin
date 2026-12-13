@@ -93,11 +93,12 @@ net_sound_phase: u8
 
 // net_board_sound plays what changed on the player's own online board.
 net_board_sound :: proc(b: ^Net_Board) {
+	if !sounds_ready || !player.sound { return }
 	open := 0
 	for j in 0 ..< b.w * b.h { if c := b.grid[j]; c >= '0' && c <= '8' { open += 1 } }
 	phase := net_str(&b.phase)
 	p: u8 = 2 if phase == "lost" else (1 if phase == "won" else 0)
-	if !net_spectating && net_sound_rev > 0 && b.revision > net_sound_rev {
+	if !net_spectating && net_sound_rev >= 0 && b.revision > net_sound_rev {
 		switch {
 		case p == 2 && net_sound_phase != 2:
 			play(.Boom)

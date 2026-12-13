@@ -22,8 +22,14 @@ func (s *Service) SetWaitHold(d time.Duration) {
 // wait returns the room once it differs from the client's version. Called with
 // s.mu held; it unlocks while sleeping.
 func (s *Service) wait(ctx context.Context, sessionKey, name string, p []string) string {
-	if len(p) != 2 {
+	if len(p) != 2 && len(p) != 3 {
 		return fail("Bad command")
+	}
+	// New clients can echo the ID of the last visible board. The room
+	// version alone also changes for chat and other players' moves.
+	knownBoard := ""
+	if len(p) == 3 {
+		knownBoard = p[2]
 	}
 	since, err := strconv.ParseUint(p[1], 10, 64)
 	if err != nil {
@@ -33,8 +39,10 @@ func (s *Service) wait(ctx context.Context, sessionKey, name string, p []string)
 	if r == nil {
 		return s.noRoom(name)
 	}
+	now := s.now()
+	r.updateCountdown(now)
 	if r.Version != since {
-		return s.snapshot(r, name)
+		return s.snapshotSince(r, name, knownBoard)
 	}
 	if r.changed == nil {
 		r.changed = make(chan struct{})
@@ -42,7 +50,7 @@ func (s *Service) wait(ctx context.Context, sessionKey, name string, p []string)
 	changed := r.changed
 	hold := s.waitHold
 	// wake when the countdown ends
-	if until := r.Started.Sub(s.now()); r.Phase == "playing" && until > 0 && until < hold {
+	if until := r.Started.Sub(now); r.Phase == "playing" && until > 0 && until < hold {
 		hold = until
 	}
 	s.mu.Unlock()
@@ -69,7 +77,7 @@ func (s *Service) wait(ctx context.Context, sessionKey, name string, p []string)
 		r.Seen = map[string]time.Time{}
 	}
 	r.Seen[name] = s.now()
-	return s.snapshot(r, name)
+	return s.snapshotSince(r, name, knownBoard)
 }
 
 // noRoom tells a removed player why, once.

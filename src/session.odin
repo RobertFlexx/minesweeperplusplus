@@ -44,6 +44,7 @@ new_game :: proc(retry: bool = false, keep_day: bool = false) {
 	m := base_mines
 	if mode == .Minefield { m = max(m, (base_w * base_h * 35 + 99) / 100) }
 	field.reset(&board, base_w, base_h, m, mode, difficulty, seed, questions)
+	click_until = {}
 	replaying =
 		retry; recorded = false; paused = false; undo_count = 0; menu = .None; close_dialog(); notice = ""; press_cell = -1; chord_pending = false; face_down = false
 	focus = (board.h / 2) * board.w + board.w / 2; keyboard_focus = false

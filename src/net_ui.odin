@@ -8,8 +8,7 @@ import "field"
 
 net_mouse_press, net_mouse_release, net_field_hit, net_hover_edit: bool
 net_action, net_pressed, net_cell_pressed := -1, -1, -1
-net_click_cell := -1
-net_click_kind: string
+net_chord_pending: bool
 net_grid_x: int
 net_grid_y :: 106
 net_initialized: bool
@@ -21,6 +20,7 @@ online_open :: proc() {
 	// the offline board is hidden while online
 	if board.phase == .Playing && !paused && mode != .Daily && mode != .Blitz { toggle_pause() }
 	if !net_initialized { net_initialized = true; net_load_remembered() }
+	click_until = {}
 	net_active =
 		true; net_page = .Home if net_signed else .Login; net_focus = -1; menu = .None; close_dialog()
 	press_cell = -1; face_down = false; chord_pending = false; net_layout()
@@ -42,6 +42,7 @@ net_can_close :: proc() -> bool { return net_idle() && (!net_in_room() || net_re
 net_close :: proc() {
 	if net_in_room() && net_retry_delay == 0 { net_set(&net_message, "Leave the room first."); return }
 	if !net_idle() { return }
+	click_until = {}
 	net_active =
 		false; net_inputs[5] = {}; net_inputs[6] = {}; net_inputs[7] = {}; net_clear_cloud(); net_focus = -1; net_drag = false; net_inputs[2] = {}; dialog_press = {}; net_pressed = -1; last_frame = rl.GetTime(); resize()
 }
@@ -56,7 +57,7 @@ net_layout :: proc() {
 	mon := rl.GetCurrentMonitor(); mw, mh := int(rl.GetMonitorWidth(mon)), int(rl.GetMonitorHeight(mon))
 	scale = clamp(preferred_scale, 1, max(1, min((mw - 40) / w, (mh - 100) / h)))
 	rl.SetWindowSize(i32(w * scale), i32(h * scale)); keep_on_screen()
-	net_pressed = -1; dialog_press = {}; net_cell_pressed = -1
+	net_pressed = -1; dialog_press = {}; net_cell_pressed = -1; net_chord_pending = false
 }
 net_button :: proc(id: int, r: Rect, label: string, enabled: bool = true) {
 	mx, my := mouse(); hit := inside(r, mx, my)
@@ -179,8 +180,8 @@ net_account_ui :: proc() {
 	text("Confirm password", 16, 152); net_field(7, {16, 166, 328, 22})
 	text("Use at least 15 characters.", 16, 202, BLACK, 9)
 	text("Every device will need to sign in again.", 16, 217, BLACK, 9)
-	net_button(29, {16, 244, 158, 24}, "Change password", !net_wait)
-	net_button(33, {186, 244, 158, 24}, "Cancel", !net_wait)
+	net_button(29, {16, 244, 158, 24}, "Change password", net_idle())
+	net_button(33, {186, 244, 158, 24}, "Cancel", net_idle())
 }
 net_score_label :: proc() -> string {
 	return "Rating" if net_score_mode == NET_RATING else net_labels[net_score_mode]
@@ -199,15 +200,16 @@ net_load_scores :: proc() {
 }
 net_scores_ui :: proc() {
 	net_title("Global leaderboard")
+	idle := net_idle()
 	rating := net_score_mode == NET_RATING
-	net_button(10, {10, 28, 124, 22}, net_score_label(), !net_wait)
+	net_button(10, {10, 28, 124, 22}, net_score_label(), idle)
 	diff := "-" if rating else net_diffs[1 if net_score_mode == 6 else net_diff]
-	net_button(11, {140, 28, 108, 22}, diff, !net_wait && net_score_mode < 6)
-	net_button(14, {254, 28, 96, 22}, "Refresh", !net_wait)
+	net_button(11, {140, 28, 108, 22}, diff, idle && net_score_mode < 6)
+	net_button(14, {254, 28, 96, 22}, "Refresh", idle)
 	if net_score_mode == 6 {
-		net_button(37, {10, 55, 40, 20}, "<", !net_wait && net_rank_offset < 365)
+		net_button(37, {10, 55, 40, 20}, "<", idle && net_rank_offset < 365)
 		center_text(fmt.tprintf("%s UTC", net_str(&net_rank_date)), {54, 55, 252, 20})
-		net_button(38, {310, 55, 40, 20}, ">", !net_wait && net_rank_offset > 0)
+		net_button(38, {310, 55, 40, 20}, ">", idle && net_rank_offset > 0)
 	} else { text("Elo from rated games" if rating else "Best times", 12, 61, BLACK, 9) }
 	text(
 		"Click a player for their profile",
@@ -233,25 +235,41 @@ net_scores_ui :: proc() {
 	text(fmt.tprintf("%d ranked players", net_rank_total), 10, 273, SHADOW, 9)
 	net_button(18, {10, 291, 42, 20}, "<", net_list_page > 0)
 	net_button(19, {58, 291, 42, 20}, ">", (net_list_page + 1) * 10 < net_count)
-	net_button(26, {250, 289, 100, 24}, "Back", !net_wait)
+	net_button(26, {250, 289, 100, 24}, "Back", idle)
 }
+net_hover_cell :: proc() -> int {
+	mx, my := mouse()
+	b := &net_board
+	if !inside({net_grid_x, net_grid_y, b.w * TILE, b.h * TILE}, mx, my) { return -1 }
+	return (my - net_grid_y) / TILE * b.w + (mx - net_grid_x) / TILE
+}
+
+net_board_input :: proc() {
+	if !net_can_move() { net_cell_pressed = -1; return }
+	hover := net_hover_cell()
+	if net_mouse_press {
+		net_cell_pressed = hover
+		net_chord_pending = false
+	}
+	if hover < 0 { return }
+	if rl.IsMouseButtonDown(.LEFT) && rl.IsMouseButtonDown(.RIGHT) { net_chord_pending = true }
+	if rl.IsMouseButtonPressed(.MIDDLE) {
+		net_move(hover, "chord")
+	} else if rl.IsMouseButtonPressed(.RIGHT) && !net_chord_pending {
+		net_move(hover, "flag")
+	} else if net_mouse_release && net_cell_pressed == hover {
+		c := net_board.grid[hover]
+		chord := net_chord_pending || (c >= '1' && c <= '8' && player.quick_chord)
+		net_move(hover, "chord" if chord else "open")
+	}
+}
+
 net_grid :: proc(view: ^[field.CAP]u8) {
 	b := &net_board; x, y := net_grid_x, net_grid_y
 	bevel({x - 3, y - 3, b.w * TILE + 6, b.h * TILE + 6}, true, 3)
-	mx, my := mouse(); hover := -1
-	if inside({x, y, b.w * TILE, b.h * TILE}, mx, my) { hover = (my - y) / TILE * b.w + (mx - x) / TILE }
+	hover := net_hover_cell()
 	playable := net_can_move()
-	if net_mouse_press { net_cell_pressed = hover }
-	if playable && hover >= 0 {
-		if rl.IsMouseButtonPressed(.RIGHT) { net_click_cell = hover; net_click_kind = "flag" }
-		if rl.IsMouseButtonPressed(.MIDDLE) { net_click_cell = hover; net_click_kind = "chord" }
-		if net_mouse_release && net_cell_pressed == hover {
-			c := view[hover]
-			net_click_cell =
-				hover; net_click_kind = "chord" if c >= '0' && c <= '8' && player.quick_chord else "open"
-		}
-	}
-	now := f32(rl.GetTime())
+	now := rl.GetTime()
 	for i in 0 ..< b.w * b.h {
 		r := Rect{x + (i % b.w) * TILE, y + (i / b.w) * TILE, TILE, TILE}; c := view[i]
 		switch c {
@@ -266,10 +284,11 @@ net_grid :: proc(view: ^[field.CAP]u8) {
 			fill(r, RED if c == 'X' else GRAY); rect(r.x, r.y, TILE, 1, SHADOW)
 			rect(r.x, r.y, 1, TILE, SHADOW)
 			if c == 'X' { mine(r.x, r.y) } else { clue(int(c - '0'), r.x, r.y) }
-			if age := now - net_reveal_at[i]; age < 0.18 {
-				fill(r, rl.Color{255, 255, 255, u8(110 * (1 - age / 0.18))})
+			if age := f32(now) - net_reveal_at[i]; net_reveal_at[i] > 0 && age < 0.12 {
+				fill(r, rl.Color{255, 255, 255, u8(60 * (1 - age / 0.12))})
 			}
 		}
+		draw_click(r, i, now)
 	}
 }
 // lobby modes; ranked and daily rooms start at once
@@ -291,6 +310,7 @@ net_player_status :: proc(pl: ^Net_Player, lobby: bool) -> (string, rl.Color) {
 	return "" if phase == "playing" else phase, SHADOW
 }
 net_room_ui :: proc() {
+	now := rl.GetTime()
 	mode := net_str(&net_room_mode)
 	mode_label := net_mode_label(mode)
 	title := fmt.tprintf(
@@ -311,13 +331,14 @@ net_room_ui :: proc() {
 		b := &net_board
 		view: [field.CAP]u8
 		flags := net_view_grid(&view)
-		led(10, 48, b.mines - flags); led(window_w - 53, 48, net_elapsed() / 1000)
+		led(10, 48, b.mines - flags); led(window_w - 53, 48, int(net_clock_ms(&b.clock, now)) / 1000)
 		label := net_str(&net_phase)
 		switch {
 		case label == "ended":
 			label = fmt.tprintf("Result: %s", net_str(&net_winner))
-		case net_countdown_left() > 0:
-			label = fmt.tprintf("Starts in %d", net_countdown_left())
+		case net_countdown > 0:
+			left := net_countdown_left()
+			label = fmt.tprintf("Starts in %d", left) if left > 0 else "Starting..."
 		case net_spectating:
 			label = fmt.tprintf("Watching %s", net_str(&net_view))
 		case mode == "relay":
@@ -358,12 +379,10 @@ net_room_ui :: proc() {
 		base = 98
 		text(fmt.tprintf("Players %d/%d", net_player_count, 2 if mode == "duel" else 8), 10, base, BLACK, 9)
 	}
-	dt := rl.GetFrameTime()
 	watching := net_spectating || net_str(&net_role) == "watch"
 	cw := window_w / 2 - 16
 	for i in 0 ..< net_player_count {
 		pl := &net_players[i]
-		pl.shown += (f32(pl.progress) - pl.shown) * min(1, dt * 8)
 		x := 10 + (i % 2) * (window_w / 2); y := base + 13 + (i / 2) * 14
 		r := Rect{x, y - 1, cw, 14}
 		name := net_str(&pl.name)
@@ -382,7 +401,8 @@ net_room_ui :: proc() {
 				"won",
 			) { color = GREEN } else if strings.has_prefix(phase, "lost") { color = rl.Color{128, 0, 0, 255} }
 			bevel(bar, true, 1)
-			fill({bar.x + 1, bar.y + 1, int(f32(bar.w - 2) * pl.shown / 100), bar.h - 2}, color)
+			width := int(f32(bar.w - 2) * net_progress(pl, now) / 100 + 0.5)
+			fill({bar.x + 1, bar.y + 1, width, bar.h - 2}, color)
 		}
 		status, color := net_player_status(pl, lobby)
 		text(fit_text(status, 34, 9), x + cw - 34, y + 2, WHITE if ink == WHITE else color, 9)
@@ -578,13 +598,17 @@ net_do :: proc(id: int) {
 	}
 }
 online_frame :: proc() {
-	net_tick()
-	net_action = -1; net_click_cell = -1; net_field_hit = false; net_hover_edit = false
+	net_receive()
+	net_action = -1; net_field_hit = false; net_hover_edit = false
 	focused := rl.IsWindowFocused()
 	net_mouse_press =
 		focused &&
 		rl.IsMouseButtonPressed(.LEFT); net_mouse_release = focused && rl.IsMouseButtonReleased(.LEFT)
-	if !focused { net_pressed = -1; net_cell_pressed = -1; net_drag = false; dialog_press = {} }
+	if !focused {
+		net_pressed = -1; net_cell_pressed = -1; net_chord_pending = false; net_drag = false; dialog_press = {}
+	}
+	if focused && net_page == .Room && net_board.w > 0 { net_board_input() }
+	net_dispatch()
 	if rl.IsFileDropped() {
 		files := rl.LoadDroppedFiles()
 		if net_page == .Avatar && files.count > 0 { net_editor_import(string(files.paths[0])) }
@@ -607,24 +631,14 @@ online_frame :: proc() {
 	case .Avatar:
 		net_avatar_editor_ui()
 	}
-	net_status(); rl.EndDrawing()
+	net_status()
 	if net_mouse_press && !net_field_hit { net_focus = -1; net_drag = false }
-	if net_mouse_release { net_pressed = -1; net_drag = false; net_cell_pressed = -1; dialog_press = {} }
+	if net_mouse_release {
+		net_pressed = -1; net_drag = false; net_cell_pressed = -1; net_chord_pending = false; dialog_press = {}
+	}
+	escape := focused && rl.IsKeyPressed(.ESCAPE)
 	if focused {
 		net_edit_key()
-		if rl.IsKeyPressed(.ESCAPE) {
-			switch {
-			case net_page == .Avatar:
-				net_do(65)
-			case net_page == .Profile:
-				net_profile_close()
-			case net_page == .Room && net_retry_delay == 0:
-				_ = net_submit("leave", "leave")
-			case:
-				net_close()
-			}
-			return
-		}
 		if (rl.IsKeyPressed(.ENTER) || rl.IsKeyPressed(.KP_ENTER)) && net_action < 0 {
 			switch net_page {
 			case .Login:
@@ -643,8 +657,25 @@ online_frame :: proc() {
 			}
 		}
 		if net_page == .Avatar && net_focus != 9 && command_down() && rl.IsKeyPressed(.Z) { edit_undo() }
-		if net_action >=
-		   0 { net_do(net_action) } else if net_click_cell >= 0 { net_move(net_click_cell, net_click_kind) }
+	}
+	// EndDrawing polls the next frame's input. Finish reading keys first,
+	// then apply page changes that may resize the window.
+	rl.EndDrawing()
+	if escape && net_idle() {
+		switch {
+		case net_page == .Avatar:
+			net_do(65)
+		case net_page == .Account:
+			net_do(33)
+		case net_page == .Profile:
+			net_profile_close()
+		case net_page == .Room && net_retry_delay == 0:
+			_ = net_submit("leave", "leave")
+		case:
+			net_close()
+		}
+	} else if focused && net_action >= 0 {
+		net_do(net_action)
 	}
 	cursor := rl.MouseCursor.IBEAM if net_hover_edit else rl.MouseCursor.ARROW
 	if cursor != last_cursor { rl.SetMouseCursor(cursor); last_cursor = cursor }

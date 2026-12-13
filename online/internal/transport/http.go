@@ -99,7 +99,7 @@ func Request(ctx context.Context, c *http.Client, url, token, command string) (s
 		return "", fmt.Errorf("Server HTTP %d", res.StatusCode)
 	}
 	b, e := io.ReadAll(io.LimitReader(res.Body, MaxMessage+1))
-	if e != nil || len(b) > MaxMessage {
+	if e != nil || len(b) == 0 || len(b) > MaxMessage {
 		return "", fmt.Errorf("Invalid response")
 	}
 	return string(b), nil

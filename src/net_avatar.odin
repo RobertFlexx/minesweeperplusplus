@@ -16,6 +16,7 @@ net_avatar_cache: map[string]Avatar_Entry
 AVATAR_CACHE_MAX :: 96
 net_avatar_wanted, net_avatar_flight: [8]Net_Text
 net_avatar_wanted_n, net_avatar_flight_n: int
+net_avatar_after: f64
 
 avatar_texture :: proc(p: ^avatar.Pixels) -> rl.Texture2D {
 	img := rl.GenImageColor(avatar.SIZE, avatar.SIZE, rl.BLANK)
@@ -47,6 +48,7 @@ net_avatar_reset :: proc() {
 	for k, e in net_avatar_cache { rl.UnloadTexture(e.tex); delete(k) }
 	clear(&net_avatar_cache)
 	net_avatar_wanted_n = 0; net_avatar_flight_n = 0
+	net_avatar_after = 0
 }
 net_avatar_want :: proc(name: string) {
 	if !net_profiles || !net_signed || len(name) == 0 { return }
@@ -71,6 +73,8 @@ net_avatar_requeue :: proc() {
 	for i in 0 ..< net_avatar_flight_n {
 		if net_avatar_wanted_n < len(net_avatar_wanted) {
 			net_avatar_wanted[net_avatar_wanted_n] = net_avatar_flight[i]; net_avatar_wanted_n += 1
+		} else if e, ok := &net_avatar_cache[net_str(&net_avatar_flight[i])]; ok {
+			e.asked = false
 		}
 	}
 	net_avatar_flight_n = 0

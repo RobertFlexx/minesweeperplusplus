@@ -15,6 +15,7 @@ undo :: proc() {
 	if paused { return }
 	if mode != .Practice || undo_count == 0 { say("Nothing to undo in Practice."); return }
 	undo_count -= 1; board = undo_stack[undo_count]; board.assisted = true; recorded = false
+	click_until = {}
 	board.questions = questions
 	if !questions { for i in 0 ..< board.w * board.h { if board.cells[i].mark == .Question { board.cells[i].mark = .None } } }
 	last_first = board.first; last_seed = board.seed; last_frame = rl.GetTime()
@@ -30,6 +31,7 @@ mark_cell :: proc(i: int) {
 	if mode == .No_Flags { say("No Flags: flags disabled."); return }
 	before := board.flags
 	remember(); field.mark(&board, i)
+	animate_click(i)
 	if board.flags != before { play(.Flag) }
 }
 chord_cell :: proc(i: int) {
@@ -43,6 +45,7 @@ chord_cell :: proc(i: int) {
 	if flagged != int(board.cells[i].count) || closed == 0 { return }
 	phase, opened, hits, flags := board.phase, board.opened, board.hits, board.flags
 	remember(); field.chord(&board, i)
+	animate_click(i)
 	sound_after(phase, opened, hits, flags)
 }
 hint_cell :: proc() {
@@ -78,10 +81,11 @@ try_reveal :: proc(i: int) {
 	was_ready := !board.placed
 	phase, opened, hits, flags := board.phase, board.opened, board.hits, board.flags
 	defer sound_after(phase, opened, hits, flags)
-	if !field.reveal(&board, i) &&
-	   mode == .Logic &&
-	   !board.placed &&
-	   board.cells[i].mark != .Flag { say("No valid layout. Click again.") }
+	if field.reveal(&board, i) {
+		animate_click(i)
+	} else if mode == .Logic && !board.placed {
+		say("No valid layout. Click again.")
+	}
 	if was_ready &&
 	   board.placed { last_frame = rl.GetTime(); last_first = board.first; last_seed = board.seed }
 }

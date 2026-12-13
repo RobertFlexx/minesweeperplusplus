@@ -59,6 +59,7 @@ func resetRound(r *Room) bool {
 	r.Boards, r.Stages, r.WatchTargets = nil, nil, nil
 	r.Turn, r.Winner = 0, ""
 	r.Started, r.Ended, r.NextSave = time.Time{}, time.Time{}, time.Time{}
+	r.countdown = false
 	r.Saved, r.Scores = false, nil
 	r.Roster, r.Left, r.Match = nil, nil, nil
 	return true

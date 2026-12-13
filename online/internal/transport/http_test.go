@@ -60,3 +60,11 @@ func TestTLSValidationAndBodyLimit(t *testing.T) {
 		t.Fatal("oversized response accepted")
 	}
 }
+
+func TestEmptyReplyIsAnError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+	if _, err := Request(context.Background(), Client(), server.URL, "", "state"); err == nil {
+		t.Fatal("an empty response is indistinguishable from a pending request")
+	}
+}

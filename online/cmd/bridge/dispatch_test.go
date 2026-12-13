@@ -208,3 +208,35 @@ func TestReadsYieldToActions(t *testing.T) {
 		t.Fatal("action blocked behind a refresh")
 	}
 }
+
+func TestMovePreemptsAvatarLookup(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.HasPrefix(string(b), "avatars\t") {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			_, _ = io.WriteString(w, "avatars\n")
+			return
+		}
+		_, _ = io.WriteString(w, "ok\tmove\n")
+	}))
+	defer server.Close()
+	defer close(release)
+	defer ms_reset()
+	if !connect(server.URL) || !submit("avatars\talice") {
+		t.Fatal("lookup not sent")
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("lookup never started")
+	}
+	if !submit("move\tABCD1234\t0\t1\tflag") || waitResult(t) != "ok\tmove\n" {
+		t.Fatal("lookup blocked input or replaced the move response")
+	}
+}

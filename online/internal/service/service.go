@@ -496,6 +496,7 @@ func (s *Service) dispatch(name, sessionKey, ip string, r *Room, p []string) str
 		}
 		if r.Mode != p[1] || r.Difficulty != d {
 			r.Mode, r.Difficulty, r.Updated = p[1], d, s.now()
+			r.Rated = r.Rated && ratedMode(r.Mode)
 		}
 		return s.snapshot(r, name)
 	case "rated":

@@ -55,50 +55,74 @@ ordinal :: proc(n: int) -> string {
 	}
 	return fmt.tprintf("%dth", n)
 }
-net_profile_line :: proc(p: []string) {
-	switch p[0] {
-	case "profile":
-		if len(p) != 7 { return }
-		prev := net_str(&net_prof.name)
-		category := net_prof.category if prev == p[1] else 0
-		net_prof = {}
-		net_prof.category = category
-		net_set(&net_prof.name, p[1]); net_set(&net_prof.joined, p[5]); net_set(&net_prof.status, p[6])
-		net_prof.elo, _ = net_int(p[2]); net_prof.peak, _ = net_int(p[3]); net_prof.rated, _ = net_int(p[4])
-		if net_page != .Profile { net_page = .Profile; net_focus = -1; net_layout() }
-		net_set(&net_message, "")
-	case "record":
-		if len(p) != 4 { return }
-		i := 0 if p[1] == "ranked" else 1
-		net_prof.record[i][0], _ = net_int(p[2]); net_prof.record[i][1], _ = net_int(p[3])
-	case "where":
-		if len(p) ==
-		   4 { net_set(&net_prof.where_room, p[1]); net_set(&net_prof.where_mode, p[2]); net_set(&net_prof.where_phase, p[3]) }
-	case "best":
-		if len(p) ==
-		   3 { d, ok := net_int(p[1]); ms, ok2 := net_int(p[2]); if ok && ok2 && d < 3 { net_prof.best[d] = ms } }
-	case "match":
-		if len(p) != 9 || net_prof.match_n >= len(net_prof.matches) { return }
-		d, _ := net_int(p[3]); place, _ := net_int(p[4]); count, _ := net_int(p[5]); ms, _ := net_int(p[7])
-		m := &net_prof.matches[net_prof.match_n]; net_prof.match_n += 1
-		date := p[1][5:] if len(p[1]) == 10 else p[1]
-		placed := fmt.tprintf("%s of %d", ordinal(place), count) if count > 1 else "solo"
-		net_set(
-			&m.label,
-			fmt.tprintf(
-				"%s  %s %c  %s  %d.%ds",
-				date,
-				net_mode_label(p[2]),
-				net_diffs[clamp(d, 0, 2)][0],
-				placed,
-				ms / 1000,
-				(ms % 1000) / 100,
-			),
-		)
-		net_set(&m.result, p[6]); net_set(&m.delta, p[8] if p[8] != "-" else "")
-	case "history":
-		if len(p) == 4 { net_prof.page, _ = net_int(p[2]); net_prof.total, _ = net_int(p[3]) }
+// Build a complete page before replacing the visible one. The history line
+// identifies the returned category, including when it contains no matches.
+net_parse_profile :: proc(s: string) -> bool {
+	pr: Net_Profile
+	pr.category = -1
+	picture: string
+	lines := s
+	for line in strings.split_lines_iterator(&lines) {
+		parts: [10]string
+		n := net_parts(line, parts[:])
+		if n == 0 { return false }
+		p := parts[:n]
+		switch p[0] {
+		case "profile":
+			if n != 7 || pr.name.n != 0 { return false }
+			net_set(&pr.name, p[1]); net_set(&pr.joined, p[5]); net_set(&pr.status, p[6])
+			pr.elo, _ = net_int(p[2]); pr.peak, _ = net_int(p[3]); pr.rated, _ = net_int(p[4])
+		case "record":
+			if n != 4 { return false }
+			i := 0 if p[1] == "ranked" else 1
+			pr.record[i][0], _ = net_int(p[2]); pr.record[i][1], _ = net_int(p[3])
+		case "where":
+			if n != 4 { return false }
+			net_set(&pr.where_room, p[1]); net_set(&pr.where_mode, p[2]); net_set(&pr.where_phase, p[3])
+		case "best":
+			if n != 3 { return false }
+			d, ok := net_int(p[1]); ms, ok2 := net_int(p[2])
+			if ok && ok2 && d < len(pr.best) { pr.best[d] = ms }
+		case "avatar":
+			if n == 3 && p[1] == net_str(&pr.name) { picture = p[2] }
+		case "match":
+			if n != 9 || pr.match_n == len(pr.matches) { return false }
+			d, _ := net_int(
+				p[3],
+			); place, _ := net_int(p[4]); count, _ := net_int(p[5]); ms, _ := net_int(p[7])
+			m := &pr.matches[pr.match_n]; pr.match_n += 1
+			date := p[1][5:] if len(p[1]) == 10 else p[1]
+			placed := fmt.tprintf("%s of %d", ordinal(place), count) if count > 1 else "solo"
+			net_set(
+				&m.label,
+				fmt.tprintf(
+					"%s  %s %c  %s  %d.%ds",
+					date,
+					net_mode_label(p[2]),
+					net_diffs[clamp(d, 0, 2)][0],
+					placed,
+					ms / 1000,
+					(ms % 1000) / 100,
+				),
+			)
+			net_set(&m.result, p[6]); net_set(&m.delta, p[8] if p[8] != "-" else "")
+		case "history":
+			if n != 4 || pr.category != -1 { return false }
+			for category, i in PROFILE_CATEGORIES {
+				if p[1] == category { pr.category = i }
+			}
+			page, ok := net_int(p[2]); total, ok2 := net_int(p[3])
+			if !ok || !ok2 || page > max(0, total - 1) / len(pr.matches) { return false }
+			pr.page, pr.total = page, total
+		}
 	}
+	expected := min(len(pr.matches), pr.total - pr.page * len(pr.matches))
+	if pr.name.n == 0 || pr.category < 0 || pr.match_n != expected { return false }
+	net_prof = pr
+	if len(picture) > 0 { net_avatar_set(net_str(&pr.name), picture) }
+	if net_page != .Profile { net_page = .Profile; net_focus = -1; net_layout() }
+	net_set(&net_message, "")
+	return true
 }
 win_rate :: proc(w, l: int) -> string {
 	if w + l == 0 { return "no games" }
@@ -131,11 +155,14 @@ net_profile_ui :: proc() {
 		bests = strings.to_string(sb)
 	}
 	text(fit_text(bests, 340, 9), 10, 97, SHADOW, 9)
-	for label, i in PROFILE_CATEGORIES {
+	for i in 0 ..< len(PROFILE_CATEGORIES) {
 		r := Rect{10 + i * 74, 111, 70, 19}
-		if pr.category ==
-		   i { bevel(r, true, 2); outline(r, DARK); center_text(net_labels[0] if false else ("Ranked" if i == 0 else "Casual"), r) } else { net_button(51 + i, r, "Ranked" if i == 0 else "Casual", idle) }
-		_ = label
+		label := "Ranked" if i == 0 else "Casual"
+		if pr.category == i {
+			bevel(r, true, 2); outline(r, DARK); center_text(label, r)
+		} else {
+			net_button(51 + i, r, label, idle)
+		}
 	}
 	pages := max(1, (pr.total + len(pr.matches) - 1) / len(pr.matches))
 	net_button(53, {232, 111, 22, 19}, "<", idle && pr.page > 0)
@@ -153,7 +180,8 @@ net_profile_ui :: proc() {
 		if len(delta) >
 		   0 { text(delta, 344 - text_width(delta, 9), y, GREEN if delta[0] == '+' else RED, 9) }
 	}
-	if pr.match_n == 0 { text("No matches yet.", 16, 139, SHADOW, 9) }
+	if pr.match_n ==
+	   0 { text(fmt.tprintf("No %s matches yet.", PROFILE_CATEGORIES[pr.category]), 16, 139, SHADOW, 9) }
 	if own {
 		net_button(55, {10, 264, 110, 22}, "Edit avatar", idle)
 		net_button(56, {126, 264, 110, 22}, "Account", idle)

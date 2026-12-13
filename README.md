@@ -38,7 +38,7 @@ The main server has multiplayer rooms and leaderboards. In a room's lobby the ho
 
 Every player has a profile with a picture, an Elo rating, win and loss records, and their recent ranked and casual matches. Open yours with **My profile**; right-click a player in a room, or click one on a leaderboard, to see theirs. Use **Edit avatar** to draw a 32x32 picture or import one of your own: paste the path of an image file, or drop the file on the window. Rated race, duel and survival games change Elo; leaving a rated game counts as a loss. Quick match puts you in rated rooms for those modes.
 
-Moves show on the board the moment you click, and updates from other players arrive as they happen.
+A short highlight marks each click. Online, flags and pending reveals appear immediately. The server sends back the clues and confirms the result.
 
 > **DISCLAIMER**: between server updates, the server MAY not always be ***updated***.
 

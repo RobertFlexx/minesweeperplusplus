@@ -169,7 +169,7 @@ func submit(cmd string) bool {
 	}
 	// Only a marker is kept, never credentials or chat text.
 	bridge.command = "action"
-	if cmd == "state" || cmd == "rooms" || strings.HasPrefix(cmd, "wait\t") {
+	if cmd == "state" || cmd == "rooms" || strings.HasPrefix(cmd, "wait\t") || strings.HasPrefix(cmd, "avatars\t") {
 		bridge.command = "read"
 	}
 	bridge.busy = true
