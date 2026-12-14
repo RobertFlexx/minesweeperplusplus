@@ -10,6 +10,8 @@ BRIDGE_DLL :=
 BRIDGE_LINK_FLAGS := -pthread -ldl -lm
 ONLINE_TEST_PACKAGES := ./...
 SMOKE_TARGET := smoke-online
+TEST_SRC_FLAGS :=
+TEST_SRC_DEP :=
 ifeq ($(OS),Windows_NT)
 EXE := .exe
 BRIDGE_LIB := build/msnet.lib
@@ -17,6 +19,12 @@ BRIDGE_DLL := msnet.dll
 BRIDGE_LINK_FLAGS :=
 ONLINE_TEST_PACKAGES := ./cmd/bridge ./internal/game ./internal/transport
 SMOKE_TARGET :=
+# core:testing pulls in the static UCRT, which cannot be mixed with the
+# statically linked raylib built against the dynamic CRT. Link package tests
+# against the raylib DLL with lld so the test binary has one CRT.
+ODIN_DIR := $(subst \,/,$(shell $(ODIN) root | tr -d '\r'))
+TEST_SRC_FLAGS := -define:RAYLIB_SHARED=true -linker:lld -out:build/test-src.exe
+TEST_SRC_DEP := build/raylib.dll
 ifeq ($(origin CC),default)
 CC := gcc
 endif
@@ -37,8 +45,8 @@ run: all
 check:
 	$(ODIN) check src
 
-test:
-	$(ODIN) test src
+test: $(TEST_SRC_DEP)
+	$(ODIN) test src $(TEST_SRC_FLAGS)
 	$(ODIN) test src/field
 	$(ODIN) test src/profile
 	$(ODIN) test src/edit
@@ -67,6 +75,11 @@ build/msnet.lib: online/msnet.def
 
 msnet.dll: $(BRIDGE_SOURCES)
 	cd online && CGO_ENABLED=1 CC="$(CC)" $(GO) build $(GO_FLAGS) -buildmode=c-shared -ldflags=-extldflags=-static -o ../$@ ./cmd/bridge
+
+.PHONY: build/raylib.dll
+build/raylib.dll:
+	mkdir -p build
+	cp "$(ODIN_DIR)/vendor/raylib/windows/raylib.dll" $@
 else
 build/libmsnet.a: $(BRIDGE_SOURCES)
 	mkdir -p build
