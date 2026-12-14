@@ -4,7 +4,7 @@ import rl "vendor:raylib"
 import "field"
 import "profile"
 
-VERSION :: "1.3.1"
+VERSION :: "1.3.2"
 TILE :: 16
 BOARD_Y :: 70
 BLACK :: rl.Color{0, 0, 0, 255}
