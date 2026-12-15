@@ -199,10 +199,21 @@ func TestBatchedMoves(t *testing.T) {
 	// flag every mine around a clue, then chord it, in one batch
 	clue := -1
 	for i, c := range b.Cells {
-		if c.Open && c.Count > 0 {
-			clue = i
+		if !c.Open || c.Count == 0 {
+			continue
+		}
+		for _, n := range around(b.W, b.H, i) {
+			if !b.Cells[n].Mine && !b.Cells[n].Open {
+				clue = i
+				break
+			}
+		}
+		if clue >= 0 {
 			break
 		}
+	}
+	if clue < 0 {
+		t.Fatal("no open clue with an unopened safe neighbor")
 	}
 	var list []string
 	for _, n := range around(b.W, b.H, clue) {
